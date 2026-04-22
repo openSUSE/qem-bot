@@ -327,7 +327,7 @@ def add_build_results(submission: dict[str, Any], obs_urls: list[str], *, fake_d
     """Aggregate build results from multiple OBS URLs into a submission."""
     results = BuildResults()
 
-    with futures.ThreadPoolExecutor() as executor:
+    with futures.ThreadPoolExecutor(max_workers=config.settings.max_workers) as executor:
         futs = [executor.submit(_fetch_obs_url_data, url, submission, fake_data=fake_data) for url in obs_urls]
         _process_fetched_data(submission, results, futs)
 
