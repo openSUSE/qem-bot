@@ -49,7 +49,7 @@ class Commenter:
         if any(not sub.is_gitea for sub in self.submissions):
             config.load_osc_config()
 
-        with ThreadPoolExecutor() as executor:
+        with ThreadPoolExecutor(max_workers=config.settings.max_workers) as executor:
             futures = {executor.submit(self.comment_on_submission, sub): sub for sub in self.submissions}
             for future in as_completed(futures):
                 try:

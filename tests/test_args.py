@@ -417,6 +417,8 @@ def test_cli_options_override_config_yml(mocker: MockerFixture, tmp_path: Path) 
             "foo",
             "--configs",
             str(tmp_path),
+            "--max-workers",
+            "3",
             "--insecure",
             "--dry",
             "-i",
@@ -427,6 +429,7 @@ def test_cli_options_override_config_yml(mocker: MockerFixture, tmp_path: Path) 
     assert result.exit_code == 0
     assert settings.insecure is True
     assert settings.dry is True
+    assert settings.max_workers == 3
     assert settings.openqa_instance == "https://override.openqa"
 
 
