@@ -104,12 +104,32 @@ class NoAggregateResultsError(NoResultsError):
 
 
 def _get_submission(subkey: SubmissionKey) -> dict:
-    """Fetch a single submission's raw data from the dashboard."""
-    return dashboard.get_json(
+    """Fetch a single submission's raw data from the dashboard.
+
+    The public incidents API only serves active incidents, so a submission that
+    dropped out of a batch answers ``Incident not found`` although its jobs and
+    results are still stored. Fall back to the endpoint the dashboard UI uses,
+    which serves every incident but requires the full ``(number, project, type)``
+    key: an id-only request is rejected with ``Missing project and type``.
+    """
+    res = dashboard.get_json(
         f"api/incidents/{subkey.number}",
         headers=config_module.settings.dashboard_token_dict,
         params=subkey.to_dashboard_params(),
     )
+    if not (isinstance(res, dict) and res.get("error") == "Incident not found"):
+        return res
+    log.info("Incident %s is inactive, falling back to the dashboard submission endpoint", subkey)
+    spa_res = dashboard.get_json(
+        f"app/api/submission/{subkey.number}",
+        headers=config_module.settings.dashboard_token_dict,
+        params=subkey.to_dashboard_params(),
+    )
+    incident = spa_res.get("details", {}).get("incident") if isinstance(spa_res, dict) else None
+    if not isinstance(incident, dict):
+        log.warning("Dashboard submission endpoint returned no incident for %s: %s", subkey, spa_res)
+        return res
+    return incident
 
 
 def get_submissions(submission: str | None = None) -> list[Submission]:
