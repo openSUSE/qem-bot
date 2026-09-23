@@ -105,11 +105,20 @@ class NoAggregateResultsError(NoResultsError):
 
 def _get_submission(subkey: SubmissionKey) -> dict:
     """Fetch a single submission's raw data from the dashboard."""
-    return dashboard.get_json(
+    res = dashboard.get_json(
         f"api/incidents/{subkey.number}",
         headers=config_module.settings.dashboard_token_dict,
         params=subkey.to_dashboard_params(),
     )
+    if isinstance(res, dict) and "error" in res:
+        spa_res = dashboard.get_json(
+            f"app/api/submission/{subkey.number}", headers=config_module.settings.dashboard_token_dict
+        )
+        if isinstance(spa_res, dict) and "details" in spa_res and "incident" in spa_res["details"]:
+            incident = spa_res["details"]["incident"]
+            if isinstance(incident, dict) and (not subkey.type or incident.get("type") == subkey.type):
+                return incident
+    return res
 
 
 def get_submissions(submission: str | None = None) -> list[Submission]:

@@ -273,11 +273,12 @@ def test_get_single_submission_not_found(mock_get_json: MagicMock, caplog: pytes
 
     assert res == []
     assert "not found on the dashboard" in caplog.text
-    mock_get_json.assert_called_once_with(
+    mock_get_json.assert_any_call(
         "api/incidents/1",
         headers=settings.dashboard_token_dict,
         params={"type": DEFAULT_SUBMISSION_TYPE, "project": "SUSE:Maintenance:1"},
     )
+    assert mock_get_json.call_count == 2
 
 
 def test_get_single_submission_missing_required_fields(
@@ -672,3 +673,30 @@ def test_dashboard_put(mocker: MagicMock) -> None:
 
     assert response.status_code == 200
     assert response == mock_response
+
+
+def test_get_single_submission_fallback_success(mock_get_json: MagicMock) -> None:
+    mock_get_json.side_effect = [
+        {"error": "Incident not found"},
+        {"details": {"incident": {**_FULL_INCIDENT, "number": 123, "rr_number": 456, "type": "git"}}},
+    ]
+    res = get_single_submission(123, "PRJ1", "git")
+    assert len(res) == 1
+    assert res[0].sub == 123
+    assert res[0].type == "git"
+
+
+def test_get_single_submission_fallback_malformed_spa(mock_get_json: MagicMock) -> None:
+    mock_get_json.side_effect = [
+        {"error": "Incident not found"},
+        {"details": {}},
+    ]
+    assert get_single_submission(123, "PRJ1", "smelt") == []
+
+
+def test_get_single_submission_fallback_type_mismatch(mock_get_json: MagicMock) -> None:
+    mock_get_json.side_effect = [
+        {"error": "Incident not found"},
+        {"details": {"incident": {**_FULL_INCIDENT, "number": 123, "rr_number": 456, "type": "git"}}},
+    ]
+    assert get_single_submission(123, "PRJ1", "smelt") == []
