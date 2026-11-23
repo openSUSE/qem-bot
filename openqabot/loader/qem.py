@@ -456,6 +456,7 @@ def update_submission(record: dict[str, Any], *, retry: int = 0) -> int:
 
 def post_job(data: dict[str, Any]) -> bool:
     """Create a new job record on the dashboard."""
+    payload = {key: data[key] for key in JOB_PAYLOAD_KEYS if key in data}
     try:
         result = dashboard.put("api/jobs", headers=config_module.settings.dashboard_token_dict, json=payload)
     except requests.exceptions.RequestException:

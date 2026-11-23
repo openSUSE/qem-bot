@@ -8,8 +8,6 @@ from typing import TYPE_CHECKING, cast
 from unittest.mock import patch
 
 import pytest
-
-from openqabot.syncres import SyncRes
 from pytest_mock import MockerFixture
 
 from openqabot.syncres import MAX_CONSECUTIVE_FAILURES, SyncOutcome, SyncRes

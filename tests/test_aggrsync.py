@@ -4,15 +4,15 @@
 
 from __future__ import annotations
 
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, override
-import logging
-from unittest.mock import MagicMock
 
 import pytest
 
 from openqabot.aggrsync import AggregateResultsSync
 from openqabot.errors import FetchJobsError
+from openqabot.syncres import SyncOutcome
 from openqabot.types.types import Data
 
 if TYPE_CHECKING:
@@ -32,7 +32,6 @@ class _RecordingExecutor(ThreadPoolExecutor):
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
         self.shutdown_calls.append({"wait": wait, "cancel_futures": cancel_futures})
         super().shutdown(wait=wait, cancel_futures=cancel_futures)
-from openqabot.syncres import SyncOutcome
 
 
 @pytest.fixture
@@ -120,6 +119,8 @@ def test_fetch_failure_cancels_pending_fetches(
         sync.fetch_job_results(criteria)
 
     assert {"wait": True, "cancel_futures": True} in executor.shutdown_calls
+
+
 def test_call_with_failed_posts_returns_error(
     args: MagicMock,
     mocker: MockerFixture,
