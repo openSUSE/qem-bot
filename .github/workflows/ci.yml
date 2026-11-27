@@ -15,9 +15,16 @@ jobs:
           python-version-file: "pyproject.toml"
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
       - name: Install gitlint
-        run: uv tool install gitlint-core
+        # keep in sync with pyproject.toml and .pre-commit-config.yaml
+        run: uv tool install gitlint-core==0.19.1
       - name: Check commit messages
-        run: gitlint --commits origin/${{ github.base_ref }}..HEAD
+        # .gitlint keeps the ignore-fixup defaults so `git commit --fixup` passes the
+        # commit-msg hook; only this range check disables them.
+        run: |-
+          gitlint --commits origin/${{ github.base_ref }}..HEAD \
+            -c general.ignore-fixup-commits=false \
+            -c general.ignore-squash-commits=false \
+            -c general.ignore-fixup-amend-commits=false
 
   test:
     runs-on: ubuntu-latest
