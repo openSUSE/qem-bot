@@ -21,8 +21,8 @@ from openqabot.utils import retry3 as retried_requests
 
 from . import reprioritize
 from .baseconf import BaseConf, JobConfig
-from .channels import filters_by_product
-from .types import ProdVer, Repos
+from .channels import Repos, filters_by_product
+from .types import ProdVer
 
 if TYPE_CHECKING:
     from .submission import Submission
