@@ -18,9 +18,9 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from openqabot.repodiff import Package
+    from openqabot.types.channels.base import Repos
     from openqabot.types.increment import BuildInfo
     from openqabot.types.submission import Submission
-    from openqabot.types.types import Repos
 
 log = getLogger("bot.priority")
 
