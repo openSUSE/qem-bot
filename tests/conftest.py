@@ -20,9 +20,9 @@ from openqabot.config import Settings, settings
 from openqabot.dashboard import clear_cache
 from openqabot.errors import NoResultsError
 from openqabot.loader.gitea import read_json_file
-from openqabot.loader.productcompose import productcompose_package
+from openqabot.loader.productcompose import clear_productcompose_package_cache
 from openqabot.loader.qem import JobAggr
-from openqabot.loader.repourl import repo_listing
+from openqabot.loader.repourl import clear_repo_listing_cache
 from openqabot.openqa import OpenQAInterface
 from openqabot.priority import dashboard_submissions
 from openqabot.repodiff import Package
@@ -47,8 +47,8 @@ if TYPE_CHECKING:
 @pytest.fixture(autouse=True)
 def _clear_obs_response_caches() -> None:
     """Keep a cached OBS response of one test out of the next."""
-    repo_listing.cache_clear()
-    productcompose_package.cache_clear()
+    clear_repo_listing_cache()
+    clear_productcompose_package_cache()
 
 
 @pytest.fixture

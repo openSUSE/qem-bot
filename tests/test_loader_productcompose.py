@@ -42,6 +42,28 @@ def test_productcompose_package_defaults_without_a_discovered_package(mocker: Mo
     assert productcompose.productcompose_package("proj") == "000productcompose"
 
 
+def test_productcompose_package_is_retried_after_a_transient_error(mocker: MockerFixture) -> None:
+    mock_packagelist = mocker.patch(
+        "osc.core.meta_get_packagelist", side_effect=[OSError("boom"), ["000productcompose-nvidia"]]
+    )
+
+    assert productcompose.productcompose_package("proj") == "000productcompose"
+    assert productcompose.productcompose_package("proj") == "000productcompose-nvidia"
+
+    assert mock_packagelist.call_count == 2
+
+
+def test_productcompose_package_is_retried_after_missing_package(mocker: MockerFixture) -> None:
+    mock_packagelist = mocker.patch(
+        "osc.core.meta_get_packagelist", side_effect=[["kernel-default"], ["000productcompose"]]
+    )
+
+    assert productcompose.productcompose_package("proj") == "000productcompose"
+    assert productcompose.productcompose_package("proj") == "000productcompose"
+
+    assert mock_packagelist.call_count == 2
+
+
 def test_productcompose_package_of_a_project_with_several_packages(
     mocker: MockerFixture, caplog: pytest.LogCaptureFixture
 ) -> None:
