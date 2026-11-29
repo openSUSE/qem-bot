@@ -7,7 +7,7 @@ from __future__ import annotations
 from .base import ChannelKind, ChannelType, Repos, register
 
 
-def _parse_channel(_channel: str) -> Repos | None:
+def _parse_channel(_channel: str, _prefix: str) -> Repos | None:
     """Return nothing: openSUSE channels are built from metadata, never parsed from a submission."""
     return None
 
@@ -23,7 +23,7 @@ KIND = register(
         name="OPENSUSE",
         channel_type=ChannelType.OPENSUSE,
         prefixes=("openSUSE",),
-        parse=_parse_channel,
+        parse_body=_parse_channel,
         repo_url=_repo_url,
     )
 )

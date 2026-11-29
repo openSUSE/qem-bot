@@ -64,10 +64,14 @@ class ChannelKind:
     name: str
     channel_type: ChannelType
     prefixes: tuple[str, ...]
-    parse: Callable[[str], Repos | None]
+    parse_body: Callable[[str, str], Repos | None]
     repo_url: Callable[[Repos, str, str | None, str, str, str | None], str]
     product_of: Callable[[str], str] = no_product
     filters_by_product: bool = False
+
+    def parse(self, channel: str) -> Repos | None:
+        """Parse a channel with the prefix that `channel_kind()` matched for it."""
+        return self.parse_body(channel, self.prefixes[0])
 
 
 UPDATES = "UPDATES"
@@ -91,8 +95,21 @@ def kinds() -> tuple[ChannelKind, ...]:
 
 
 def channel_kind(channel: str) -> ChannelKind | None:
-    """Return the channel family whose prefixes match a channel string; None when none matches."""
-    return next((kind for kind in kinds() if any(_is_prefixed(channel, prefix) for prefix in kind.prefixes)), None)
+    """Return the channel family whose prefixes match a channel string; None when none matches.
+
+    The result carries only the prefix that matched, so a parser sees the family prefix the
+    deployment configured rather than a fixed number of channel components.
+    """
+    for kind in kinds():
+        for prefix in sorted(kind.prefixes, key=len, reverse=True):
+            if _is_prefixed(channel, prefix):
+                return replace(kind, prefixes=(prefix,))
+    return None
+
+
+def body_after_prefix(channel: str, prefix: str) -> str:
+    """Return the remainder of a channel after a matched family prefix and its separator."""
+    return channel.removeprefix(prefix).lstrip(":-")
 
 
 def get_channel_type(channel: str) -> ChannelType:
