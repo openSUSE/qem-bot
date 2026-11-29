@@ -205,6 +205,22 @@ def test_increment_approve_reads_increment_definitions_from_configs(mocker: Mock
     assert [config.distri for config in configs] == ["foo", "bar"]
 
 
+def test_increment_approve_ignores_deprecated_increment_config(
+    mocker: MockerFixture, caplog: pytest.LogCaptureFixture
+) -> None:
+    approve = mocker.patch("openqabot.args.IncrementApprover")
+    approve.return_value.return_value = 0
+    path = Path("tests/fixtures/config-increment-approver/increment-definitions.yaml")
+    result = runner.invoke(
+        app,
+        ["--token", "foo", "--configs", str(path), "increment-approve", "--increment-config", "/does/not/exist.yaml"],
+    )
+    assert result.exit_code == 0
+    assert "Option '--increment-config' is deprecated and ignored" in caplog.text
+    configs = IncrementConfig.from_args(approve.call_args[0][0])
+    assert [config.distri for config in configs] == ["foo", "bar"]
+
+
 def test_amqp(mocker: MockerFixture, tmp_path: Path) -> None:
     amqp = mocker.patch("openqabot.args.AMQP")
     amqp.return_value.return_value = 0

@@ -761,6 +761,13 @@ def increment_approve(  # ruff: ignore[too-many-arguments]
         str,
         typer.Option("--product-regex", help="The regex used to determine what products are relevant"),
     ] = "^SLE.*",
+    increment_config: Annotated[
+        Path | None,
+        typer.Option(
+            "--increment-config",
+            help="DEPRECATED: Ignored, increment definitions are read from the global --configs option",
+        ),
+    ] = None,
     comment: comment_option = True,
     enable_detailed_comments: enable_detailed_comments_option = None,
     fallback_contact: fallback_contact_option = None,
@@ -770,6 +777,10 @@ def increment_approve(  # ruff: ignore[too-many-arguments]
     """Approve the most recent product increment for an OBS project if tests passed."""
     args = ctx.obj
     _require_token(args)
+    if increment_config is not None:
+        log.warning(
+            "Option '--increment-config' is deprecated and ignored, increment definitions are read from '--configs'"
+        )
     args.project_base = project_base
     args.build_project_suffix = build_project_suffix
     args.distri = distri
