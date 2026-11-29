@@ -13,6 +13,7 @@ from typing import Any
 from openqabot import config
 from openqabot.errors import EmptyChannelsError, EmptyPackagesError, NoRepoFoundError
 from openqabot.loader.repohash import RepoOptions, get_max_revision
+from openqabot.loader.repourl import serves_product
 
 from .channels import Repos, channel_kind
 from .types import ArchVer
@@ -70,12 +71,12 @@ def sort_packages(names: list[str]) -> list[str]:
     return sorted(names, key=_package_sort_key)
 
 
-def _reads_product(repo: Repos, product_name: str | None) -> bool:
+def _reads_product(repo: Repos, product_name: str) -> bool:
     """Check whether a channel reads the configured product, or belongs to a family that ignores it."""
     kind = channel_kind(repo.product)
     if kind is None or not kind.filters_by_product:
         return True
-    return bool(product_name and product_name.startswith(kind.product_of(repo.version)))
+    return serves_product(repo, product_name)
 
 
 class Submission:

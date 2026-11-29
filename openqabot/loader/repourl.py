@@ -74,6 +74,25 @@ def published_products(obs_project: str, arch: str) -> frozenset[str]:
     )
 
 
+def _own_product(repo: Repos) -> str:
+    """Return the product a channel's subproject publishes, or "" for the families that name none."""
+    kind = channel_kind(repo.product)
+    return kind.product_of(repo.version) if kind and kind.filters_by_product else ""
+
+
+def serves_product(repo: Repos, product_name: str) -> bool:
+    """Return whether a channel serves the configured product.
+
+    The published products decide it, because only they tell a subproject whose name embeds the
+    version (`SL-Micro-6.1` publishes `SL-Micro`) from a foreign one (`SLES-NVIDIA` publishes
+    itself). When they are unreadable, keep the conservative name comparison, so a transient OBS
+    error cannot let a foreign channel into a repohash.
+    """
+    if published_products(f"{repo.product}:{repo.version}", repo.arch):
+        return product_name in product_names_for_channel(repo, product_name)
+    return product_name.startswith(_own_product(repo))
+
+
 def product_names_for_channel(repo: Repos, product_repo: list[str] | str | None) -> list[str]:
     """Return the products whose repos a job reads from a channel's subproject.
 
@@ -84,8 +103,7 @@ def product_names_for_channel(repo: Repos, product_repo: list[str] | str | None)
     `SL-Micro-6.1`. The previous names stay when the listing is unreadable.
     """
     configured = [product_repo] if isinstance(product_repo, str) else list(product_repo or [])
-    kind = channel_kind(repo.product)
-    own = kind.product_of(repo.version) if kind and kind.filters_by_product else ""
+    own = _own_product(repo)
     if not own or own in configured:
         return configured or [own]
     if not (published := published_products(f"{repo.product}:{repo.version}", repo.arch)):
