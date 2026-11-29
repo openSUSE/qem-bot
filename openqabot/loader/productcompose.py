@@ -31,23 +31,43 @@ def safe_fake_project(obs_project: str, *, fake_data: bool) -> bool:
     return False
 
 
+class _NoProductcomposeError(Exception):
+    """A project listing no productcompose package, so the default must not be cached."""
+
+
 @lru_cache(maxsize=512)
-def productcompose_package(obs_project: str) -> str:
-    """Return the package that carries the productcompose of a project, e.g. `000productcompose-nvidia`."""
-    try:
-        packages = sorted(
-            package
-            for package in osc.core.meta_get_packagelist(config.settings.obs_url, obs_project, expand=True)
-            if package.startswith(PRODUCTCOMPOSE_PACKAGE)
-        )
-    except OSError as e:
-        log.warning("Could not list the packages of %s: %s", obs_project, e)
-        return PRODUCTCOMPOSE_PACKAGE
+def _discovered_productcompose_package(obs_project: str) -> str:
+    """Return the productcompose package of a project, raising when none was discovered."""
+    packages = sorted(
+        package
+        for package in osc.core.meta_get_packagelist(config.settings.obs_url, obs_project, expand=True)
+        if package.startswith(PRODUCTCOMPOSE_PACKAGE)
+    )
     if not packages:
-        return PRODUCTCOMPOSE_PACKAGE
+        raise _NoProductcomposeError(obs_project)
     if len(packages) > 1:
         log.warning("Project %s has several productcompose packages %s, using %s", obs_project, packages, packages[0])
     return packages[0]
+
+
+def productcompose_package(obs_project: str) -> str:
+    """Return the package that carries the productcompose of a project, e.g. `000productcompose-nvidia`.
+
+    Only a discovered package is cached, so a transient OBS error or a project that has not
+    published its package yet is retried instead of keeping the default for the process lifetime.
+    """
+    try:
+        return _discovered_productcompose_package(obs_project)
+    except OSError as e:
+        log.warning("Could not list the packages of %s: %s", obs_project, e)
+    except _NoProductcomposeError:
+        pass
+    return PRODUCTCOMPOSE_PACKAGE
+
+
+def clear_productcompose_package_cache() -> None:
+    """Drop the cached productcompose package discovery."""
+    _discovered_productcompose_package.cache_clear()
 
 
 def get_productcompose_contents(obs_project: str) -> list[str]:

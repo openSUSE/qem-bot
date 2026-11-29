@@ -29,9 +29,13 @@ log = getLogger("bot.loader.repourl")
 VERSION_TOKEN_REGEX = re.compile(r"\d+(?:\.\d+)*")
 
 
+class _UnreadableListingError(Exception):
+    """A repository listing OBS did not return, so the outcome must not be cached."""
+
+
 @lru_cache(maxsize=2048)
-def repo_listing(project: str, repository: str) -> tuple[str, ...] | None:
-    """Read the directory names of an OBS repository; None when the listing is unreadable."""
+def _listed_repo(project: str, repository: str) -> tuple[str, ...]:
+    """Read the directory names of an OBS repository, raising when it fails."""
     url = f"{config.settings.obs_download_url}/{project.replace(':', ':/')}/{repository}/repo/"
     try:
         r = retried_requests.get(url, params={"jsontable": 1})
@@ -50,7 +54,24 @@ def repo_listing(project: str, repository: str) -> tuple[str, ...] | None:
         log.warning("Product version unresolved: Could not read from '%s': %s", url, e)
     except (KeyError, TypeError) as e:
         log.debug("Unexpected repository listing at '%s': %s", url, e)
-    return None
+    raise _UnreadableListingError(project)
+
+
+def repo_listing(project: str, repository: str) -> tuple[str, ...] | None:
+    """Read the directory names of an OBS repository; None when the listing is unreadable.
+
+    Only a readable listing is cached, so a project that OBS does not publish yet, or answers a
+    transient error for, is retried instead of keeping its absence for the process lifetime.
+    """
+    try:
+        return _listed_repo(project, repository)
+    except _UnreadableListingError:
+        return None
+
+
+def clear_repo_listing_cache() -> None:
+    """Drop the cached repository listings."""
+    _listed_repo.cache_clear()
 
 
 def split_repo_dir_name(name: str) -> tuple[str, str, str]:

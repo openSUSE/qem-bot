@@ -97,7 +97,7 @@ def test_product_names_for_channel(
 
 
 def test_published_products_of_a_project(mocker: MockerFixture) -> None:
-    repourl.repo_listing.cache_clear()
+    repourl.clear_repo_listing_cache()
     mocked_response = mocker.Mock()
     mocked_response.json.return_value = {
         "data": [
@@ -114,7 +114,7 @@ def test_published_products_of_a_project(mocker: MockerFixture) -> None:
 
 
 def test_published_products_of_unreadable_project(mocker: MockerFixture) -> None:
-    repourl.repo_listing.cache_clear()
+    repourl.clear_repo_listing_cache()
     mocked_response = mocker.Mock()
     mocked_response.raise_for_status.side_effect = requests.exceptions.HTTPError
     mocker.patch("openqabot.loader.repourl.retried_requests.get", return_value=mocked_response)
@@ -177,3 +177,16 @@ def test_repo_listing_without_a_data_field(mocker: MockerFixture) -> None:
     mocker.patch.object(repourl.retried_requests, "get", return_value=mocked_response)
 
     assert repourl.repo_listing("project", "repo") is None
+
+
+def test_repo_listing_retries_an_unreadable_project(mocker: MockerFixture) -> None:
+    failing = MagicMock()
+    failing.raise_for_status.side_effect = requests.exceptions.HTTPError("error", response=None)
+    readable = mocker.Mock()
+    readable.json.return_value = {"data": [{"name": "SLES-16.1-x86_64"}]}
+    mock_get = mocker.patch.object(repourl.retried_requests, "get", side_effect=[failing, readable])
+
+    assert repourl.repo_listing("project", "repo") is None
+    assert repourl.repo_listing("project", "repo") == ("SLES-16.1-x86_64",)
+
+    assert mock_get.call_count == 2
