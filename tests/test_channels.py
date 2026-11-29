@@ -111,6 +111,7 @@ def test_slfo_channel_parsing(channel: str, expected: Repos | None) -> None:
         ("SUSE:Updates:SLES:15-SP5:x86_64", Repos("SLES", "15-SP5", "x86_64")),
         ("SUSE:Updates:SLES:15-SP5", Repos("SLES", "15-SP5", "x86_64")),
         ("SUSE:Updates:SLE-Module-Development-Tools-OBS:15:x86_64", None),
+        ("SUSE:Updates:SLE-Module-Development-Tools-OBS:15", None),
         ("SUSE:Updates:SLES", None),
     ],
 )
@@ -173,3 +174,28 @@ def test_slfo_family_reports_the_product_of_a_subproject() -> None:
     assert kind is not None
     assert kind.product_of("1.3:PullRequest:10936:SLES") == "SLES"
     assert not kind.product_of("1.3")
+
+
+def test_updates_channel_parsing_with_a_configured_prefix(mocker: MockerFixture) -> None:
+    mocker.patch("openqabot.config.settings.channel_kinds", {"UPDATES": ("Updates",)})
+
+    kind = channel_kind("Updates:SLES:15-SP5:x86_64")
+
+    assert kind is not None
+    assert kind.parse("Updates:SLES:15-SP5:x86_64") == Repos("SLES", "15-SP5", "x86_64")
+
+
+def test_slfo_channel_parsing_with_a_configured_prefix(mocker: MockerFixture) -> None:
+    mocker.patch("openqabot.config.settings.channel_kinds", {"SLFO": ("SLES:SLFO",)})
+
+    kind = channel_kind("SLES:SLFO:1.0:Main:x86_64#16.1")
+
+    assert kind is not None
+    assert kind.parse("SLES:SLFO:1.0:Main:x86_64#16.1") == Repos("SLES:SLFO", "1.0:Main", "x86_64", "16.1")
+
+
+def test_slfo_channel_parsing_with_the_short_prefix() -> None:
+    kind = channel_kind("SLFO:1.0:Main:x86_64#16.1")
+
+    assert kind is not None
+    assert kind.parse("SLFO:1.0:Main:x86_64#16.1") == Repos("SLFO", "1.0:Main", "x86_64", "16.1")

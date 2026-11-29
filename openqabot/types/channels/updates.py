@@ -4,23 +4,24 @@
 
 from __future__ import annotations
 
-from .base import ChannelKind, ChannelType, Repos, register
+from .base import ChannelKind, ChannelType, Repos, body_after_prefix, register
 
-EXPECTED_PART_LENGTH_WITH_ARCH = 3
-EXPECTED_PART_LENGTH_NO_ARCH = 2
+MIN_PARTS_AFTER_PREFIX = 2
+MAX_PARTS_AFTER_PREFIX = 3
 DEFAULT_ARCH = "x86_64"
 # Channels of the development tools build service project carry no testable product
 EXCLUDED_PRODUCTS = frozenset({"SLE-Module-Development-Tools-OBS"})
 
 
-def _parse_channel(channel: str) -> Repos | None:
-    """Parse `SUSE:Updates:<product>:<version>[:<arch>]` into its repository."""
-    parts = channel.split(":")[2:]
-    if len(parts) == EXPECTED_PART_LENGTH_WITH_ARCH and parts[0] not in EXCLUDED_PRODUCTS:
-        return Repos(parts[0], parts[1], parts[2])
-    if len(parts) == EXPECTED_PART_LENGTH_NO_ARCH:
-        return Repos(parts[0], parts[1], DEFAULT_ARCH)
-    return None
+def _parse_channel(channel: str, prefix: str) -> Repos | None:
+    """Parse `<prefix>:<product>:<version>[:<arch>]` into its repository."""
+    parts = body_after_prefix(channel, prefix).split(":")
+    if not MIN_PARTS_AFTER_PREFIX <= len(parts) <= MAX_PARTS_AFTER_PREFIX:
+        return None
+    product, version, arch = [*parts, DEFAULT_ARCH][:MAX_PARTS_AFTER_PREFIX]
+    if product in EXCLUDED_PRODUCTS:
+        return None
+    return Repos(product, version, arch)
 
 
 def _repo_url(repo: Repos, base: str, _product_name: str | None, arch: str, path: str, project: str | None) -> str:
@@ -34,7 +35,7 @@ KIND = register(
         name="UPDATES",
         channel_type=ChannelType.UPDATES,
         prefixes=("SUSE:Updates",),
-        parse=_parse_channel,
+        parse_body=_parse_channel,
         repo_url=_repo_url,
     )
 )
