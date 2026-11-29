@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from openqabot.errors import EmptyChannelsError, EmptyPackagesError, NoRepoFoundError
+from openqabot.loader.repohash import RepoOptions
 from openqabot.types.channels import Repos
 from openqabot.types.submission import Submission, sort_packages
 from openqabot.types.types import ArchVer
@@ -289,6 +290,25 @@ def test_sub_rev_product_repo_list(mocker: MockerFixture) -> None:
     sub.compute_revisions_for_product_repo(["repo1", "repo2"], None)
     # options is the 4th positional argument (index 3)
     assert mock_get_max.call_args[0][3].product_name == "repo2"
+
+
+def test_sub_rev_keeps_a_subproject_with_an_embedded_version(mocker: MockerFixture) -> None:
+    channels = [Repos("SUSE:SLFO", "1.3:PullRequest:10936:SL-Micro-6.1", "x86_64", "6.1")]
+    mocker.patch("openqabot.loader.repourl.published_products", return_value=frozenset({"SL-Micro"}))
+    mock_get_max = mocker.patch("openqabot.types.submission.get_max_revision", return_value=123)
+
+    assert Submission.rev(channels, "products/SLFO", RepoOptions("SL-Micro", "6.1")) == {ArchVer("x86_64", "6.1"): 123}
+
+    assert mock_get_max.call_args[0][0] == channels
+
+
+def test_sub_rev_skips_a_channel_of_a_foreign_product(mocker: MockerFixture) -> None:
+    channels = [Repos("SUSE:SLFO", "1.3:PullRequest:10936:SLES-NVIDIA", "x86_64", "16.1")]
+    mocker.patch("openqabot.loader.repourl.published_products", return_value=frozenset({"SLES-NVIDIA"}))
+    mocker.patch("openqabot.types.submission.get_max_revision")
+
+    with pytest.raises(NoRepoFoundError):
+        Submission.rev(channels, "products/SLFO", RepoOptions("SLES", "16.1"))
 
 
 def test_sub_rev_non_matching_version(mocker: MockerFixture) -> None:
