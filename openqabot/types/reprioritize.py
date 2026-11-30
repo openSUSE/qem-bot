@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from http import HTTPStatus
 from logging import getLogger
 from typing import TYPE_CHECKING, Any
@@ -20,9 +21,25 @@ if TYPE_CHECKING:
 log = getLogger("bot.types.reprioritize")
 
 
+@lru_cache(maxsize=1)
 def _openqa_client() -> OpenQAInterface:
-    """Return the openQA client used for reprioritization; a function so tests can patch it."""
+    """Return the client one run reprioritizes with, so its session and devel-group cache are reused.
+
+    A function so tests can patch it. The instance configuration is global and fixed for a run, so
+    a process-wide client is the one the whole run shares.
+    """
     return OpenQAInterface()
+
+
+def _stored_priority(matched: dict[str, Any]) -> int | None:
+    """Return the priority stored in the dashboard row, ignoring a missing or malformed value."""
+    stored = (matched.get("settings") or {}).get("_PRIORITY")
+    if stored is None:
+        return None
+    try:
+        return int(stored)
+    except (TypeError, ValueError):
+        return None
 
 
 def _job_key(stored_settings: dict[str, Any]) -> tuple[str, ...]:
@@ -47,28 +64,38 @@ def _job_target(current: int, stored: int | None, desired: int) -> int:
 
 def _planned_jobs(
     client: OpenQAInterface, matched: dict[str, Any], stored: int | None, desired: int
-) -> list[tuple[int, int, int]] | None:
-    """Return the ``(job id, current priority, target priority)`` of the jobs to shift.
+) -> tuple[list[tuple[int, int, int]], bool] | None:
+    """Return the ``(job id, current priority, target priority)`` plans and whether jobs were found.
 
     None means openQA could not be queried, so no caller reports a priority as stored that was
-    never applied.
+    never applied. A context without a single scheduled job must not advance the stored base:
+    its jobs already started, and a restart of one inherits the priority it was posted with.
     """
-    stored_settings = matched.get("settings", {})
+    stored_settings = matched.get("settings") or {}
     if not (build := stored_settings.get("BUILD")):
         return None
-    jobs = client.get_scheduled_jobs_by_build(build)
+    jobs = client.get_scheduled_jobs_by_build(
+        build,
+        distri=stored_settings.get("DISTRI"),
+        version=stored_settings.get("VERSION"),
+        flavor=stored_settings.get("FLAVOR"),
+        arch=stored_settings.get("ARCH"),
+    )
     if jobs is None:
         return None
     key = _job_key(stored_settings)
-    plans = []
-    for job in jobs:
-        if _job_key(job.get("settings") or {}) != key:
-            continue
-        if (current := job.get("priority")) is None:
-            continue
-        if (target := _job_target(current, stored, desired)) != current:
-            plans.append((int(job["id"]), current, target))
-    return plans
+    scheduled = [job for job in jobs if _job_key(job.get("settings") or {}) == key]
+    return [plan for job in scheduled if (plan := _plan_job(job, stored, desired))], bool(scheduled)
+
+
+def _plan_job(job: dict[str, Any], stored: int | None, desired: int) -> tuple[int, int, int] | None:
+    """Return the plan of one scheduled job, or None when it needs no change."""
+    job_id, current = job.get("id"), job.get("priority")
+    if not isinstance(job_id, int) or not isinstance(current, int):
+        log.warning("Ignoring scheduled openQA job without a usable id or priority: %r", job)
+        return None
+    target = _job_target(current, stored, desired)
+    return (job_id, current, target) if target != current else None
 
 
 def _restore(client: OpenQAInterface, applied: list[tuple[int, int]]) -> None:
@@ -121,7 +148,7 @@ def scheduled(ctx: SubContext, matched: dict[str, Any], desired: int) -> None:
     """
     if not matched:
         return
-    stored = matched.get("settings", {}).get("_PRIORITY")
+    stored = _stored_priority(matched)
     if stored == desired:
         return
     if abs(desired - (settings.default_prio if stored is None else stored)) < settings.min_prio_delta:
@@ -142,8 +169,12 @@ def _apply_planned(
     client: OpenQAInterface, ctx: SubContext, matched: dict[str, Any], stored: int | None, desired: int
 ) -> None:
     """Shift the planned jobs and converge the dashboard baseline; all or nothing."""
-    plans = _planned_jobs(client, matched, stored, desired)
-    if plans is None:
+    planned = _planned_jobs(client, matched, stored, desired)
+    if planned is None:
+        return
+    plans, accounted = planned
+    if not accounted:
+        log.debug("Submission %s has no scheduled job left, keeping stored prio %s", ctx.sub, stored)
         return
     if client.dry:
         for job_id, current, target in plans:

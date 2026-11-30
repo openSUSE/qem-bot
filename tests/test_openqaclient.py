@@ -354,13 +354,53 @@ def test_get_scheduled_jobs_by_build_queries_and_drops_devel_groups(mocker: Mock
     request = mocker.patch("openqabot.openqa.OpenQA_Client.openqa_request", return_value={"jobs": jobs})
     mocker.patch.object(client, "is_in_devel_group", side_effect=lambda job: job["id"] == 2)
 
-    assert client.get_scheduled_jobs_by_build(":smelt:1:pkg") == [{"id": 1, "group_id": 10}]
+    assert client.get_scheduled_jobs_by_build(":smelt:1:pkg", distri="SLES", version="15-SP3", flavor="AAA") == [
+        {"id": 1, "group_id": 10}
+    ]
     request.assert_called_once_with(
         "GET",
         "jobs",
-        {"scope": "relevant", "latest": "1", "state": "scheduled", "build": ":smelt:1:pkg"},
+        {
+            "scope": "relevant",
+            "latest": "1",
+            "state": "scheduled",
+            "build": ":smelt:1:pkg",
+            "distri": "SLES",
+            "version": "15-SP3",
+            "flavor": "AAA",
+            "limit": 1000,
+            "offset": 0,
+        },
         retries=2,
     )
+
+
+def test_get_scheduled_jobs_by_build_paginates(mocker: MockerFixture) -> None:
+    mocker.patch("openqabot.openqa.SCHEDULED_JOBS_PAGE", 2)
+    client = oQAI()
+    pages = [{"jobs": [{"id": 1}, {"id": 2}]}, {"jobs": [{"id": 3}]}]
+    request = mocker.patch("openqabot.openqa.OpenQA_Client.openqa_request", side_effect=pages)
+    mocker.patch.object(client, "is_in_devel_group", return_value=False)
+
+    jobs = client.get_scheduled_jobs_by_build(":smelt:1:pkg")
+    assert jobs is not None
+    assert [job["id"] for job in jobs] == [1, 2, 3]
+    assert [invocation.args[2]["offset"] for invocation in request.call_args_list] == [0, 2]
+
+
+def test_get_scheduled_jobs_by_build_empty_page_returns_empty(mocker: MockerFixture) -> None:
+    client = oQAI()
+    mocker.patch("openqabot.openqa.OpenQA_Client.openqa_request", return_value={})
+
+    assert client.get_scheduled_jobs_by_build(":smelt:1:pkg") == []
+
+
+def test_get_scheduled_jobs_by_build_ignores_non_mapping_entries(mocker: MockerFixture) -> None:
+    client = oQAI()
+    mocker.patch("openqabot.openqa.OpenQA_Client.openqa_request", return_value={"jobs": ["broken", {"id": 1}]})
+    mocker.patch.object(client, "is_in_devel_group", return_value=False)
+
+    assert client.get_scheduled_jobs_by_build(":smelt:1:pkg") == [{"id": 1}]
 
 
 def test_get_scheduled_jobs_by_build_request_error_returns_none() -> None:
@@ -391,8 +431,17 @@ def test_get_scheduled_jobs_by_build_connection_error_returns_none(error: Except
         pytest.param(OpenQAConnectionError(requests.exceptions.ConnectionError()), id="connection-error"),
     ],
 )
-def test_is_devel_group_api_error_is_treated_as_devel(mocker: MockerFixture, error: Exception) -> None:
+def test_is_devel_group_propagates_api_error(mocker: MockerFixture, error: Exception) -> None:
     client = oQAI()
     mocker.patch("openqabot.openqa.OpenQA_Client.openqa_request", side_effect=error)
 
-    assert client.is_devel_group(10) is True
+    with pytest.raises(type(error)):
+        client.is_devel_group(10)
+
+
+def test_get_scheduled_jobs_by_build_tolerates_group_lookup_error(mocker: MockerFixture) -> None:
+    client = oQAI()
+    mocker.patch("openqabot.openqa.OpenQA_Client.openqa_request", return_value={"jobs": [{"id": 1, "group_id": 10}]})
+    mocker.patch.object(client, "is_in_devel_group", side_effect=RequestError("GET", "no.where", 500, "no text"))
+
+    assert client.get_scheduled_jobs_by_build(":smelt:1:pkg") is None

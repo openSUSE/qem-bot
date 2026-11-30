@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("bot.openqa")
 
 MAX_JOBS_PER_API_REQUEST = 200
+SCHEDULED_JOBS_PAGE = 1000
 ENRICH_KEYS = ("group_id", "group", "build", "distri", "version", "flavor", "arch", "name")
 
 
@@ -116,12 +117,8 @@ class OpenQAInterface:
 
     @lru_cache(maxsize=256)  # ruff: ignore[cached-instance-method]
     def is_devel_group(self, groupid: int) -> bool:
-        """Check if a job group is a development group, treating an API error as one."""
-        try:
-            ret = self.openqa.openqa_request("GET", f"job_groups/{groupid}")
-        except (OpenQAClientError, requests.exceptions.RequestException):
-            log.exception("openQA API error when fetching job group %s", groupid)
-            return True
+        """Check if a job group is a development group."""
+        ret = self.openqa.openqa_request("GET", f"job_groups/{groupid}")
         # return True as safe option if ret = None
         return (
             ret[0]["parent_id"] == config.settings.development_parent_group_id if ret else True
@@ -161,19 +158,46 @@ class OpenQAInterface:
                 log.exception("openQA API error when fetching multiple jobs")
         return results
 
-    def get_scheduled_jobs_by_build(self, build: str) -> list[dict[str, Any]] | None:
-        """Fetch relevant, scheduled jobs of a build, excluding development groups.
+    def get_scheduled_jobs_by_build(
+        self,
+        build: str,
+        *,
+        distri: str | None = None,
+        version: str | None = None,
+        flavor: str | None = None,
+        arch: str | None = None,
+    ) -> list[dict[str, Any]] | None:
+        """Fetch relevant, scheduled jobs of a build and one submission, excluding devel groups.
 
-        Returns None when openQA cannot be queried, so a caller does not mistake an API failure
-        for a build whose jobs have all started.
+        The returned jobs are read page by page because openQA caps a ``jobs`` query at its
+        configured default limit. A job group lookup error counts as an openQA query failure,
+        which a caller must not mistake for a build whose jobs have all started: reporting one
+        development group as unknown would silently drop jobs, so this stays a local decision
+        instead of loosening the shared ``is_devel_group`` helper.
         """
-        params = {"scope": "relevant", "latest": "1", "state": "scheduled", "build": build}
+        params = {
+            "scope": "relevant",
+            "latest": "1",
+            "state": "scheduled",
+            "build": build,
+            **{
+                key: value
+                for key, value in {"distri": distri, "version": version, "flavor": flavor, "arch": arch}.items()
+                if value
+            },
+        }
+        jobs: list[dict[str, Any]] = []
         try:
-            jobs = self.openqa.openqa_request("GET", "jobs", params, retries=self.retries).get("jobs", [])
+            while page := self.openqa.openqa_request(
+                "GET", "jobs", {**params, "limit": SCHEDULED_JOBS_PAGE, "offset": len(jobs)}, retries=self.retries
+            ).get("jobs", []):
+                jobs.extend(page)
+                if len(page) < SCHEDULED_JOBS_PAGE:
+                    break
+            return [job for job in jobs if isinstance(job, dict) and not self.is_in_devel_group(job)]
         except (OpenQAClientError, requests.exceptions.RequestException):
             log.exception("openQA API error when fetching scheduled jobs for build %s", build)
             return None
-        return [job for job in jobs if not self.is_in_devel_group(job)]
 
     def set_priority(self, job_id: int, prio: int) -> bool:
         """Set the priority of a scheduled openQA job, returning whether it was applied."""

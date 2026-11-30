@@ -830,6 +830,7 @@ def test_should_skip_dry_run_logs_would_reprioritize(mocker: MockerFixture, capl
             "settings": {
                 "_PRIORITY": 300,
                 "BUILD": ":smelt:1:pkg",
+                "DISTRI": "SLES",
                 "FLAVOR": "AAA",
                 "ARCH": "x86_64",
                 "VERSION": "15-SP3",
@@ -853,7 +854,9 @@ def test_should_skip_dry_run_logs_would_reprioritize(mocker: MockerFixture, capl
 
     assert submissions_obj.should_skip(ctx, SubConfig(ci_url=None, ignore_onetime=False), _MATCHES) is True
     assert any("Would reprioritize openQA job 11 from 356 to 116" in m for m in caplog.messages)
-    client.get_scheduled_jobs_by_build.assert_called_once_with(":smelt:1:pkg")
+    client.get_scheduled_jobs_by_build.assert_called_once_with(
+        ":smelt:1:pkg", distri="SLES", version="15-SP3", flavor="AAA", arch="x86_64"
+    )
     client.set_priority.assert_not_called()
     put.assert_not_called()
 
@@ -890,6 +893,7 @@ def _reprio_ctx(
     settings = {
         "_PRIORITY": stored,
         "BUILD": ":smelt:1:pkg",
+        "DISTRI": "SLES",
         "FLAVOR": "AAA",
         "ARCH": "x86_64",
         "VERSION": "15-SP3",
@@ -1029,7 +1033,7 @@ def test_should_skip_reprioritization_logs_dashboard_update_failure(
     assert client.set_priority.call_args_list == [call(11, 381), call(11, 356)]
 
 
-def test_should_skip_reprioritization_stores_priority_without_scheduled_job(
+def test_should_skip_reprioritization_keeps_stored_priority_without_scheduled_job(
     mocker: MockerFixture,
 ) -> None:
     obj, ctx, matched = _reprio_ctx(300, 100)
@@ -1038,11 +1042,57 @@ def test_should_skip_reprioritization_stores_priority_without_scheduled_job(
     client.dry = False
     client.get_scheduled_jobs_by_build.return_value = []
     put = mocker.patch("openqabot.types.reprioritize.dashboard.put")
+
+    assert obj.should_skip(ctx, SubConfig(ci_url=None, ignore_onetime=False), _MATCHES) is True
+
+    client.set_priority.assert_not_called()
+    put.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("settings", "client_called"),
+    [
+        pytest.param(None, True, id="settings-null-queried-but-not-stored"),
+        pytest.param({"_PRIORITY": "325"}, False, id="stored-priority-as-text-reads-as-unchanged"),
+        pytest.param({"_PRIORITY": None}, True, id="stored-priority-null-treated-as-absent"),
+        pytest.param({"_PRIORITY": "not-a-number"}, True, id="stored-priority-unparsable-treated-as-absent"),
+        pytest.param({"_PRIORITY": {"nested": 1}}, True, id="stored-priority-mapping-treated-as-absent"),
+    ],
+)
+def test_should_skip_reprioritization_tolerates_malformed_row(
+    mocker: MockerFixture, settings: dict[str, Any] | None, *, client_called: bool
+) -> None:
+    obj, ctx, matched = _reprio_ctx(300, 100)
+    matched["settings"] = settings
+    mocker.patch.object(Submissions, "find_scheduled_job", return_value=matched)
+    client = mocker.patch("openqabot.types.reprioritize._openqa_client")
+    client.return_value.get_scheduled_jobs_by_build.return_value = None
+    put = mocker.patch("openqabot.types.reprioritize.dashboard.put")
+
+    assert obj.should_skip(ctx, SubConfig(ci_url=None, ignore_onetime=False), _MATCHES) is True
+
+    assert client.called is client_called
+    put.assert_not_called()
+
+
+def test_should_skip_reprioritization_ignores_job_without_usable_id(
+    mocker: MockerFixture, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger="bot.types.reprioritize")
+    obj, ctx, matched = _reprio_ctx(300, 100)
+    mocker.patch.object(Submissions, "find_scheduled_job", return_value=matched)
+    client = mocker.patch("openqabot.types.reprioritize._openqa_client").return_value
+    client.dry = False
+    client.get_scheduled_jobs_by_build.return_value = [
+        {"id": None, "priority": 356, "settings": _scheduled_job(1, 356)["settings"]}
+    ]
+    put = mocker.patch("openqabot.types.reprioritize.dashboard.put")
     put.return_value.status_code = 200
 
     assert obj.should_skip(ctx, SubConfig(ci_url=None, ignore_onetime=False), _MATCHES) is True
 
     client.set_priority.assert_not_called()
+    assert any("without a usable id or priority" in message for message in caplog.messages)
     assert put.call_args.kwargs["json"]["settings"]["_PRIORITY"] == 325
 
 
