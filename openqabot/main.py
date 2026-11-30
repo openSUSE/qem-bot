@@ -21,11 +21,18 @@ errorcnt = defaultdict(int)
 SIGINT_EXIT_CODE = 130
 
 
+def _frames_signature(e: BaseException) -> str:
+    return "->".join(f"{frame.filename}:{frame.name}" for frame in traceback.extract_tb(e.__traceback__))
+
+
+def _error_signature(e: Exception) -> str:
+    """Fingerprint an exception with its cause so unrelated failures keep separate hashes."""
+    chain = [e, e.__cause__] if e.__cause__ is not None else [e]
+    return "->".join(f"{type(link).__name__}:{_frames_signature(link)}" for link in chain)
+
+
 def _handle_exception(e: Exception, log: Logger) -> None:
-    tb = traceback.extract_tb(e.__traceback__)
-    frames = [(frame.filename, frame.name) for frame in tb]
-    signature = f"{type(e).__name__}:" + "->".join(f"{filename}:{func_name}" for filename, func_name in frames)
-    k = hashlib.sha256(signature.encode("utf-8")).hexdigest()
+    k = hashlib.sha256(_error_signature(e).encode("utf-8")).hexdigest()
     errorcnt[k] += 1
     count = errorcnt[k]
     limit = config_module.settings.app_same_error_limit
@@ -55,7 +62,7 @@ def _run_attempt(attempt: int, log: Logger) -> bool:
 
     retries = config_module.settings.app_max_retries
     if attempt + 1 < retries:
-        delay = config_module.settings.app_backoff_factor * attempt
+        delay = config_module.settings.app_backoff_factor * (attempt + 1)
         log.warning("attempt %d/%d failed, retrying in %ds", attempt + 1, retries, delay)
         time.sleep(delay)
     return False

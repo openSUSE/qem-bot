@@ -27,6 +27,7 @@ from openqabot.openqa import OpenQAInterface
 from openqabot.openqabot import OpenQABot
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from unittest.mock import Mock
 
     from pytest_mock import MockerFixture
@@ -448,7 +449,7 @@ def test_main_retry_success(mocker: MockerFixture) -> None:
     main()
 
     assert call_count == 2
-    mock_sleep.assert_called_once_with(0)
+    mock_sleep.assert_called_once_with(1)
     assert mock_logger.warning.call_args_list[0].args[0].startswith("attempt %d/%d failed")
 
 
@@ -520,6 +521,46 @@ def test_main_exception_limit_reraise(mocker: MockerFixture) -> None:
 def _raise_key_error() -> None:
     key = "number"
     raise KeyError(key)
+
+
+def _raise_connection_error() -> None:
+    msg = "connection reset"
+    raise ConnectionError(msg)
+
+
+def _raise_value_error() -> None:
+    msg = "Expecting value"
+    raise ValueError(msg)
+
+
+def _raise_wrapped(raiser: Callable[[], None]) -> None:
+    try:
+        raiser()
+    except Exception as ex:
+        msg = "fetch failed"
+        raise MainTestError(msg) from ex
+
+
+@pytest.mark.parametrize(
+    ("raisers", "expected_buckets"),
+    [
+        ((_raise_connection_error, _raise_value_error), 2),
+        ((_raise_connection_error, _raise_connection_error), 1),
+    ],
+)
+def test_handle_exception_separates_distinct_causes(
+    mocker: MockerFixture, raisers: tuple[Callable[[], None], ...], expected_buckets: int
+) -> None:
+    mock_log = mocker.Mock()
+    errorcnt.clear()
+
+    for raiser in raisers:
+        with pytest.raises(MainTestError) as exc_info:
+            _raise_wrapped(raiser)
+
+        main_module._handle_exception(exc_info.value, mock_log)  # ruff: ignore[private-member-access]
+
+    assert len(errorcnt) == expected_buckets
 
 
 def test_handle_exception_reports_error_with_traceback(mocker: MockerFixture) -> None:
