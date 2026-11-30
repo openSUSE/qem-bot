@@ -2,14 +2,34 @@
 # SPDX-License-Identifier: MIT
 """Test aggregate sync."""
 
-from unittest.mock import MagicMock
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING, override
 
 import pytest
-from pytest_mock import MockerFixture
 
 from openqabot.aggrsync import AggregateResultsSync
 from openqabot.errors import FetchJobsError
 from openqabot.types.types import Data
+
+if TYPE_CHECKING:
+    from unittest.mock import MagicMock
+
+    from pytest_mock import MockerFixture
+
+
+class _RecordingExecutor(ThreadPoolExecutor):
+    """Thread pool that records the arguments of every ``shutdown`` call."""
+
+    def __init__(self) -> None:
+        super().__init__(max_workers=1)
+        self.shutdown_calls: list[dict[str, bool]] = []
+
+    @override
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        self.shutdown_calls.append({"wait": wait, "cancel_futures": cancel_futures})
+        super().shutdown(wait=wait, cancel_futures=cancel_futures)
 
 
 @pytest.fixture
@@ -78,3 +98,22 @@ def test_aggregate_fetch_failure_names_product(
 
     assert "aggregate ProductX settings 110 (linux 15.5 Flavor x86_64 build 20260101-1)" in str(exc_info.value)
     assert "Fetch failed" in str(exc_info.value)
+
+
+@pytest.mark.usefixtures("mock_read_products")
+def test_fetch_failure_cancels_pending_fetches(
+    args: MagicMock, mocker: MockerFixture, mock_openqa_interface: MagicMock
+) -> None:
+    criteria = [
+        Data(0, "aggregate", settings_id, "Flavor", "x86_64", "linux", "15.5", "1", "ProductX")
+        for settings_id in (110, 111)
+    ]
+    mock_openqa_interface.return_value.get_jobs.side_effect = RuntimeError("Fetch failed")
+    executor = _RecordingExecutor()
+    mocker.patch("openqabot.syncres.ThreadPoolExecutor", return_value=executor)
+
+    sync = AggregateResultsSync(args)
+    with pytest.raises(FetchJobsError):
+        sync.fetch_job_results(criteria)
+
+    assert {"wait": True, "cancel_futures": True} in executor.shutdown_calls

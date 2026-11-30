@@ -69,6 +69,9 @@ class SyncRes:
                 try:
                     results[data] = future.result()
                 except Exception as ex:
+                    # the block exit waits for every pending fetch, which with many
+                    # settings entries delays the report past an external timeout
+                    executor.shutdown(wait=True, cancel_futures=True)
                     raise FetchJobsError(data, self.operation, ex) from ex
         return results
 
