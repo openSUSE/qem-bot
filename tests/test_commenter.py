@@ -518,6 +518,7 @@ def test_gitea_comment_patch_existing(
 ) -> None:
     mock_gitea = commenter_setup["gitea"]
     mock_gitea.get_json.return_value = [{"id": 456, "body": "<!-- openqa state=failed -->\n\nOld message"}]
+    mock_gitea.comment_url.return_value = "repos/owner/repo/issues/comments/456"
     mock_comment_api = commenter_setup["comment_api"].return_value
     mock_comment_api.comment_find.return_value = ({"id": 456, "comment": "Old message"}, {"state": "failed"})
     mock_comment_api.add_marker.return_value = "<!-- openqa state=passed -->\n\nNew message"
@@ -527,6 +528,7 @@ def test_gitea_comment_patch_existing(
     c.gitea_comment(mock_git_sub, "New message", "passed")
 
     mock_gitea.patch_json.assert_called_once()
+    mock_gitea.comment_url.assert_called_once_with("owner/repo", 456)
     assert mock_gitea.patch_json.call_args[0][0] == "repos/owner/repo/issues/comments/456"
 
 
