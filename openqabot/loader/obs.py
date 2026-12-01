@@ -247,16 +247,26 @@ def is_build_result_relevant(res: etree._Element, relevant_archs: set[str] | Non
     return arch == "local" or relevant_archs is None or arch in relevant_archs
 
 
-def _get_project_results(obs_project: str, *, fake_data: bool) -> tuple[list[etree._Element], bool]:
-    """Fetch build results for an OBS project. Returns a tuple of (results, is_unavailable)."""
+@dataclass(frozen=True)
+class _ProjectBuildResults:
+    """Build results of one OBS project, gathered on a worker thread."""
+
+    project: str
+    archs: set[str] | None
+    results: list[etree._Element]
+    unreadable: bool = False
+
+
+def _get_project_results(obs_project: str, *, fake_data: bool) -> list[etree._Element] | None:
+    """Fetch the build results of an OBS project, None when OBS does not answer with them."""
     build_info_url = osc.core.makeurl(config.settings.obs_url, ["build", obs_project, "_result"])
     if fake_data:
-        return read_xml("build-results-124-" + obs_project).getroot().findall("result"), False
+        return read_xml("build-results-124-" + obs_project).getroot().findall("result")
     try:
-        return osc.util.xml.xml_parse(http_GET(build_info_url)).getroot().findall("result"), False
+        return osc.util.xml.xml_parse(http_GET(build_info_url)).getroot().findall("result")
     except urllib.error.HTTPError:
         log.info("Build results for project %s unreadable, skipping: %s", obs_project, build_info_url)
-        return [], True
+        return None
 
 
 def _fetch_obs_url_data(
@@ -264,34 +274,35 @@ def _fetch_obs_url_data(
     submission: dict[str, Any],
     *,
     fake_data: bool,
-) -> tuple[str | None, set[str] | None, list[etree._Element], bool]:
-    """Fetch all necessary data for an OBS URL concurrently."""
+) -> _ProjectBuildResults | None:
+    """Fetch the build results of the OBS project behind a submission URL, None for an unrelated URL."""
     if not (project_match := OBS_PROJECT_SHOW_REGEX.search(url)):
-        return None, None, [], False
+        return None
     obs_project = project_match.group(1)
     log.debug("Checking OBS project %s", obs_project)
     relevant_archs = determine_relevant_archs(obs_project, packages=submission["packages"], fake_data=fake_data)
 
-    xml_results, is_unavailable = _get_project_results(obs_project, fake_data=fake_data)
-    return obs_project, relevant_archs, xml_results, is_unavailable
+    if (project_results := _get_project_results(obs_project, fake_data=fake_data)) is None:
+        return _ProjectBuildResults(obs_project, relevant_archs, [], unreadable=True)
+    return _ProjectBuildResults(obs_project, relevant_archs, project_results)
 
 
 def _process_fetched_data(
     submission: dict[str, Any],
     results: BuildResults,
-    futs: list[futures.Future[tuple[str | None, set[str] | None, list[etree._Element], bool]]],
+    futs: list[futures.Future[_ProjectBuildResults | None]],
 ) -> None:
-    """Process data fetched concurrently in the main thread."""
+    """Fold the fetched build results into the submission, in the calling thread only."""
     for fut in futures.as_completed(futs):
-        obs_project, relevant_archs, xml_results, is_unavailable = fut.result()
-        if obs_project is None:
+        if (project_results := fut.result()) is None:
             continue
 
-        if is_unavailable:
-            results.unavailable.add(obs_project)
+        if project_results.unreadable:
+            results.unavailable.add(project_results.project)
+            continue
 
-        for res in xml_results:
-            if is_build_result_relevant(res, relevant_archs):
+        for res in project_results.results:
+            if is_build_result_relevant(res, project_results.archs):
                 add_build_result(submission, res, results)
 
 
