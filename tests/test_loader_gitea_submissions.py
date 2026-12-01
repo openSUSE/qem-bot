@@ -38,7 +38,7 @@ def test_make_submission_from_gitea_pr_dry(mocker: MockerFixture) -> None:
     res = gitea.make_submission_from_gitea_pr(
         pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=True
     )
-    assert res is not None
+    assert res.submission is not None
 
 
 def test_make_submission_from_gitea_pr_skips(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
@@ -62,7 +62,9 @@ def test_make_submission_from_gitea_pr_skips(mocker: MockerFixture, caplog: pyte
     res = gitea.make_submission_from_gitea_pr(
         pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=False
     )
-    assert res is None
+    assert res.submission is None
+    assert res.skipped is not None
+    assert res.skipped.reason == "No openQA channels are configured for this project/branch."
     assert "PR git:owner/repo:123 skipped: No channels found" in caplog.text
 
     # Skip due to build not acceptable
@@ -76,7 +78,9 @@ def test_make_submission_from_gitea_pr_skips(mocker: MockerFixture, caplog: pyte
     res = gitea.make_submission_from_gitea_pr(
         pr, {}, only_successful_builds=True, only_requested_prs=False, fake_data=False
     )
-    assert res is None
+    assert res.submission is None
+    assert res.skipped is not None
+    assert res.skipped.reason == "At least one build is not acceptable or failed."
 
     # Skip due to no packages
     caplog.clear()
@@ -85,7 +89,9 @@ def test_make_submission_from_gitea_pr_skips(mocker: MockerFixture, caplog: pyte
     res = gitea.make_submission_from_gitea_pr(
         pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=False
     )
-    assert res is None
+    assert res.submission is None
+    assert res.skipped is not None
+    assert res.skipped.reason == "No packages found in this Gitea pull request."
     assert "PR git:owner/repo:123 skipped: No packages found" in caplog.text
 
 
@@ -114,8 +120,8 @@ def test_make_submission_from_gitea_pr_dry_other_number_passes(mocker: MockerFix
     res = gitea.make_submission_from_gitea_pr(
         pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=True
     )
-    assert res is not None
-    assert res["number"] == 999
+    assert res.submission is not None
+    assert res.submission["number"] == 999
 
 
 def test_make_submission_from_gitea_pr_no_reviews(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
@@ -133,7 +139,8 @@ def test_make_submission_from_gitea_pr_no_reviews(mocker: MockerFixture, caplog:
     res = gitea.make_submission_from_gitea_pr(
         pr, {}, only_successful_builds=False, only_requested_prs=True, fake_data=False
     )
-    assert res is None
+    assert res.submission is None
+    assert res.skipped is None
     assert "PR git:owner/repo:123 skipped: No reviews by" in caplog.text
 
 
@@ -152,7 +159,8 @@ def test_make_submission_from_gitea_pr_no_qe_label(mocker: MockerFixture, caplog
     res = gitea.make_submission_from_gitea_pr(
         pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=False
     )
-    assert res is None
+    assert res.submission is None
+    assert res.skipped is None
     mock_fetch.assert_not_called()
     assert "PR git:owner/repo:123 skipped: Labeled NO_QE" in caplog.text
 
@@ -238,7 +246,7 @@ def test_make_submission_from_gitea_pr_no_packages(mocker: MockerFixture, caplog
     res = gitea.make_submission_from_gitea_pr(
         pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=False
     )
-    assert res is None
+    assert res.submission is None
     assert "PR git:owner/repo:123 skipped: No packages found" in caplog.text
 
 
@@ -258,7 +266,7 @@ def test_make_submission_from_gitea_pr_exception(mocker: MockerFixture, caplog: 
     res = gitea.make_submission_from_gitea_pr(
         pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=False
     )
-    assert res is None
+    assert res.submission is None
     assert "Gitea API error: Unable to process PR git:owner/repo:123" in caplog.text
 
 
@@ -282,3 +290,99 @@ def test_init_submission_dict_scminfo(sha: str, expected_scminfo: str, _desc: st
     )
     submission = gitea._init_submission_dict(pr)  # ruff: ignore[private-member-access]
     assert submission["scminfo"] == expected_scminfo
+
+
+OPENQA_MARKER = "<!-- openqa state=passed -->"
+INACTIVE_WARNING = (
+    "⚠️ **This submission is inactive on the QEM Dashboard or has validation failures:**\n> No packages found"
+)
+
+
+def _gitea_pr() -> PullRequest:
+    pr = PullRequest.from_json({
+        "number": 123,
+        "state": "open",
+        "url": "url",
+        "base": {"repo": {"full_name": "owner/repo", "name": "repo"}},
+    })
+    assert pr is not None
+    return pr
+
+
+@pytest.mark.parametrize(
+    ("comments", "dry", "expected_body"),
+    [
+        pytest.param([], False, None, id="no-comment-is-left-alone"),
+        pytest.param(
+            [{"id": 1, "body": "<!-- qam state=passed -->\n\nSome comment"}],
+            False,
+            None,
+            id="comment-of-another-bot-is-not-touched",
+        ),
+        pytest.param([{"id": 1, "body": "Some comment"}], False, None, id="comment-without-marker-is-not-touched"),
+        pytest.param(
+            [{"id": 1, "body": f"{OPENQA_MARKER}\n\n{INACTIVE_WARNING}\n"}],
+            False,
+            None,
+            id="identical-warning-is-not-patched-again",
+        ),
+        pytest.param([{"id": 1, "body": f"{OPENQA_MARKER}\n\nSome comment"}], True, None, id="dry-run-patches-nothing"),
+        pytest.param(
+            [{"id": 1, "body": f"{OPENQA_MARKER}\n\nSome comment"}],
+            False,
+            f"{OPENQA_MARKER}\n\n{INACTIVE_WARNING}\n\nSome comment",
+            id="warning-prepended-before-comment-text",
+        ),
+        pytest.param(
+            [
+                {
+                    "id": 1,
+                    "body": (
+                        f"{OPENQA_MARKER}\n\n"
+                        "**This submission is inactive on the QEM Dashboard or has validation failures:**\n"
+                        "> An older reason\n\nSome comment"
+                    ),
+                }
+            ],
+            False,
+            f"{OPENQA_MARKER}\n\n{INACTIVE_WARNING}\n\nSome comment",
+            id="older-warning-is-replaced",
+        ),
+        pytest.param(
+            [{"id": 1, "body": "<!-- openqa -->"}],
+            False,
+            f"<!-- openqa -->\n\n{INACTIVE_WARNING}\n",
+            id="warning-appended-to-marker-only-comment",
+        ),
+    ],
+)
+def test_add_or_update_inactive_warning(
+    mocker: MockerFixture,
+    comments: list[dict[str, Any]],
+    dry: bool,  # noqa: FBT001
+    expected_body: str | None,
+) -> None:
+    pr = _gitea_pr()
+    mock_patch = mocker.patch("openqabot.loader.gitea.patch_json")
+
+    gitea._add_or_update_inactive_warning(  # ruff: ignore[private-member-access]
+        gitea.SkippedPR(pr, comments, "No packages found"), {"token": "t"}, dry=dry
+    )
+
+    if expected_body is None:
+        mock_patch.assert_not_called()
+        return
+    mock_patch.assert_called_once_with(
+        f"repos/owner/repo/issues/comments/{comments[0]['id']}", {"token": "t"}, {"body": expected_body}
+    )
+
+
+def test_notify_inactive_prs_only_warns_for_skipped_prs(mocker: MockerFixture) -> None:
+    skipped = gitea.SkippedPR(_gitea_pr(), [{"id": 1, "body": f"{OPENQA_MARKER}\n\nSome comment"}], "No packages found")
+    mock_warn = mocker.patch("openqabot.loader.gitea._add_or_update_inactive_warning")
+
+    gitea.notify_inactive_prs(
+        [gitea.EvaluatedPR(submission={"number": 1}), gitea.EvaluatedPR(skipped=skipped)], {"token": "t"}, dry=False
+    )
+
+    mock_warn.assert_called_once_with(skipped, {"token": "t"}, dry=False)

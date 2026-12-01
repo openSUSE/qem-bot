@@ -29,19 +29,41 @@ from openqabot.loader.fixtures import read_utf8, read_xml
 from openqabot.loader.parentbuild import filter_archs_by_parent_results
 from openqabot.loader.productcompose import ARCHS, get_productcompose_packages_per_arch, safe_fake_project
 from openqabot.loader.smelt import get_gitea_update_data
+from openqabot.osclib.comments import COMMENT_MARKER_REGEX
 from openqabot.types.pullrequest import NO_QE_LABEL, PullRequest
 from openqabot.types.submission_key import SubmissionKey
 from openqabot.types.types import ChannelType, get_channel_type
 from openqabot.utils import retry10_gitea as retried_requests
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Sequence
 
     from openqabot.types.types import Repos
 
 JsonType = dict[str, Any] | list[Any]
 
 log = getLogger("bot.loader.gitea")
+
+INACTIVE_WARNING_TITLE = "**This submission is inactive on the QEM Dashboard or has validation failures:**"
+# Only this sentence identifies our own warning; the emoji and any spacing may change.
+INACTIVE_WARNING_REGEX = re.compile(rf"^\W*{re.escape(INACTIVE_WARNING_TITLE)}\s*\n> [^\n]*\s*\n?")
+
+
+@dataclass(frozen=True)
+class SkippedPR:
+    """A Gitea PR that yields no submission, with the comments fetched for it and the reason."""
+
+    pr: PullRequest
+    comments: list[Any]
+    reason: str
+
+
+@dataclass(frozen=True)
+class EvaluatedPR:
+    """The result of evaluating a Gitea PR: either a dashboard submission or why it was skipped."""
+
+    submission: dict[str, Any] | None = None
+    skipped: SkippedPR | None = None
 
 
 @dataclass
@@ -169,9 +191,15 @@ def changed_files_url(project: str, number: int) -> str:
 
 
 def comments_url(repo_name: str, number: int) -> str:
-    """Construct the URL for PR comments."""
-    # https://docs.gitea.com/api/1.25/#tag/issue/operation/issueCreateComment
+    """Construct the URL for the list of PR comments."""
+    # https://docs.gitea.com/api/1.25/#tag/issue/operation/issueListIssueComments
     return f"repos/{repo_name}/issues/{number}/comments"
+
+
+def comment_url(repo_name: str, comment_id: int) -> str:
+    """Construct the URL for one PR comment, e.g. to patch that comment."""
+    # https://docs.gitea.com/api/1.25/#tag/issue/operation/issueEditIssueComment
+    return f"repos/{repo_name}/issues/comments/{comment_id}"
 
 
 def commit_status_url(pullrequest: PullRequest) -> str:
@@ -833,6 +861,43 @@ def _validate_submission(
     return not (only_successful_builds and not is_build_acceptable_and_log_if_not(submission, number))
 
 
+def _replace_inactive_warning(body: str, marker_end: int, reason: str) -> str:
+    """Return a comment body whose leading inactivity warning carries the given reason."""
+    remainder = INACTIVE_WARNING_REGEX.sub("", body[marker_end:]).strip()
+    warning = f"⚠️ {INACTIVE_WARNING_TITLE}\n> {reason}"
+    return f"{body[:marker_end]}\n\n{warning}\n" + (f"\n{remainder}" if remainder else "")
+
+
+def _add_or_update_inactive_warning(skipped: SkippedPR, token: dict[str, str], *, dry: bool) -> None:
+    """Prepend our inactivity warning to the existing openQA comment of a skipped PR, if any."""
+    matches = (
+        (c, m)
+        for c in skipped.comments
+        if (m := COMMENT_MARKER_REGEX.match(c.get("body", ""))) and m.group("bot").lower() == "openqa"
+    )
+    if not (target := next(matches, None)):
+        return
+
+    comment, marker = target
+    body = comment["body"]
+    new_body = _replace_inactive_warning(body, marker.end(), skipped.reason)
+    if new_body == body:
+        return
+
+    if dry:
+        log.info("Dry run: Would update comment %s of PR %s with: %s", comment["id"], skipped.pr.key, skipped.reason)
+        return
+
+    log.info("Updating comment %s of PR %s with: %s", comment["id"], skipped.pr.key, skipped.reason)
+    patch_json(comment_url(skipped.pr.project, comment["id"]), token, {"body": new_body})
+
+
+def notify_inactive_prs(evaluated: Sequence[EvaluatedPR], token: dict[str, str], *, dry: bool) -> None:
+    """Update Gitea comments of all skipped PRs sequentially, on the main thread."""
+    for skipped in (res.skipped for res in evaluated if res.skipped):
+        _add_or_update_inactive_warning(skipped, token, dry=dry)
+
+
 def _build_submission_record(
     pr: PullRequest,
     token: dict[str, str],
@@ -840,32 +905,37 @@ def _build_submission_record(
     only_successful_builds: bool,
     only_requested_prs: bool,
     fake_data: bool,
-) -> dict[str, Any] | None:
+) -> EvaluatedPR:
     if pr.is_qe_excluded:
         log.info("PR %s skipped: Labeled %s", pr.key, NO_QE_LABEL)
-        return None
+        return EvaluatedPR()
 
     submission = _init_submission_dict(pr)
     reviews, comments, files = _fetch_details(pr.project, pr.number, token, fake_data=fake_data)
 
     if add_reviews(submission, reviews) < 1 and only_requested_prs:
         log.info("PR %s skipped: No reviews by %s", pr.key, config.settings.obs_group)
-        return None
+        return EvaluatedPR()
 
     add_packages_from_files(submission, token, files, fake_data=fake_data)
 
     if not submission["packages"]:
         log.info("PR %s skipped: No packages found", pr.key)
-        return None
+        return EvaluatedPR(skipped=SkippedPR(pr, comments, "No packages found in this Gitea pull request."))
 
     add_comments_and_referenced_build_results(submission, comments, fake_data=fake_data)
 
     if not _validate_submission(submission, pr.number, only_successful_builds=only_successful_builds):
-        return None
+        reason = (
+            "At least one build is not acceptable or failed."
+            if submission["channels"] and only_successful_builds
+            else "No openQA channels are configured for this project/branch."
+        )
+        return EvaluatedPR(skipped=SkippedPR(pr, comments, reason))
 
     submission["priority"], submission["emu"] = get_gitea_update_data(pr.project, pr.number)
 
-    return submission
+    return EvaluatedPR(submission=submission)
 
 
 def get_events_by_timeline(token: dict[str, str], repo: str, number: int) -> dict[str, dict[str, Any]]:
@@ -906,7 +976,7 @@ def make_submission_from_gitea_pr(
     only_successful_builds: bool,
     only_requested_prs: bool,
     fake_data: bool,
-) -> dict[str, Any] | None:
+) -> EvaluatedPR:
     """Create a dashboard-compatible submission record from a Gitea PR."""
     log.debug("Fetching info for PR %s from Gitea", pr.key)
     try:
@@ -919,7 +989,7 @@ def make_submission_from_gitea_pr(
         )
     except Exception:
         log.exception("Gitea API error: Unable to process PR %s", pr.key)
-        return None
+        return EvaluatedPR()
 
 
 def get_submissions_from_open_prs(
@@ -929,10 +999,8 @@ def get_submissions_from_open_prs(
     only_successful_builds: bool,
     only_requested_prs: bool,
     fake_data: bool,
-) -> list[dict[str, Any]]:
-    """Convert a list of open Gitea PRs into dashboard submissions."""
-    submissions = []
-
+) -> list[EvaluatedPR]:
+    """Convert a list of open Gitea PRs into evaluated PRs."""
     # configure osc to be able to request build info from OBS
     osc.conf.get_config(override_apiurl=config.settings.obs_url)
 
@@ -948,5 +1016,4 @@ def get_submissions_from_open_prs(
             )
             for pr in open_prs
         ]
-        submissions = (future.result() for future in futures.as_completed(future_sub))
-        return [sub for sub in submissions if sub]
+        return [future.result() for future in futures.as_completed(future_sub)]
