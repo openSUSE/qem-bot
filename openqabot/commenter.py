@@ -194,7 +194,7 @@ class Commenter:
         if comment is None:
             gitea.post_json(gitea.comments_url(sub.project, sub.id), self.gitea_token, {"body": msg})
         else:
-            gitea.patch_json(f"repos/{sub.project}/issues/comments/{comment['id']}", self.gitea_token, {"body": msg})
+            gitea.patch_json(gitea.comment_url(sub.project, comment["id"]), self.gitea_token, {"body": msg})
 
     def summarize_message(
         self, sub: CommentableProtocol, builds: set[BuildIdentifier], jobs: list[dict[str, Any]]

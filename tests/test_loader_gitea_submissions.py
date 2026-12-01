@@ -37,7 +37,7 @@ def test_make_submission_from_gitea_pr_dry(mocker: MockerFixture) -> None:
     res = gitea.make_submission_from_gitea_pr(
         pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=True
     )
-    assert res is not None
+    assert res.submission is not None
 
 
 def test_make_submission_from_gitea_pr_skips(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
@@ -61,7 +61,10 @@ def test_make_submission_from_gitea_pr_skips(mocker: MockerFixture, caplog: pyte
     res = gitea.make_submission_from_gitea_pr(
         pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=False
     )
-    assert res is None
+    assert res.submission is None
+    assert res.skipped == gitea.SkipReason(
+        "qem-bot found no published build results for this pull request yet.", transient=True
+    )
     assert "PR git:owner/repo:123 skipped: No channels found" in caplog.text
 
     # Skip due to build not acceptable
@@ -70,12 +73,15 @@ def test_make_submission_from_gitea_pr_skips(mocker: MockerFixture, caplog: pyte
 
     def mock_add_comments(incident: dict, _comments: list, *, fake_data: bool) -> None:
         incident["channels"] = [1]
+        incident["failed_or_unpublished_packages"] = ["some-package"]
 
     mocker.patch("openqabot.loader.gitea.add_comments_and_referenced_build_results", side_effect=mock_add_comments)
     res = gitea.make_submission_from_gitea_pr(
         pr, {}, only_successful_builds=True, only_requested_prs=False, fake_data=False
     )
-    assert res is None
+    assert res.submission is None
+    assert res.skipped is not None
+    assert res.skipped.reason == "At least one package of this submission is not built and published successfully."
 
     # Skip due to no packages
     caplog.clear()
@@ -84,7 +90,11 @@ def test_make_submission_from_gitea_pr_skips(mocker: MockerFixture, caplog: pyte
     res = gitea.make_submission_from_gitea_pr(
         pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=False
     )
-    assert res is None
+    assert res.submission is None
+    assert res.skipped is not None
+    assert res.skipped.reason == (
+        "No patchinfo found in this pull request, so it is not treated as a maintenance submission."
+    )
     assert "PR git:owner/repo:123 skipped: No packages found" in caplog.text
 
 
@@ -113,8 +123,8 @@ def test_make_submission_from_gitea_pr_dry_other_number_passes(mocker: MockerFix
     res = gitea.make_submission_from_gitea_pr(
         pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=True
     )
-    assert res is not None
-    assert res["number"] == 999
+    assert res.submission is not None
+    assert res.submission["number"] == 999
 
 
 def test_make_submission_from_gitea_pr_no_reviews(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
@@ -132,7 +142,8 @@ def test_make_submission_from_gitea_pr_no_reviews(mocker: MockerFixture, caplog:
     res = gitea.make_submission_from_gitea_pr(
         pr, {}, only_successful_builds=False, only_requested_prs=True, fake_data=False
     )
-    assert res is None
+    assert res.submission is None
+    assert res.skipped is None
     assert "PR git:owner/repo:123 skipped: No reviews by" in caplog.text
 
 
@@ -151,7 +162,8 @@ def test_make_submission_from_gitea_pr_no_qe_label(mocker: MockerFixture, caplog
     res = gitea.make_submission_from_gitea_pr(
         pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=False
     )
-    assert res is None
+    assert res.submission is None
+    assert res.skipped is None
     mock_fetch.assert_not_called()
     assert "PR git:owner/repo:123 skipped: Labeled NO_QE" in caplog.text
 
@@ -222,7 +234,7 @@ def test_make_submission_from_gitea_pr_no_packages(mocker: MockerFixture, caplog
     res = gitea.make_submission_from_gitea_pr(
         pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=False
     )
-    assert res is None
+    assert res.submission is None
     assert "PR git:owner/repo:123 skipped: No packages found" in caplog.text
 
 
@@ -242,7 +254,7 @@ def test_make_submission_from_gitea_pr_exception(mocker: MockerFixture, caplog: 
     res = gitea.make_submission_from_gitea_pr(
         pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=False
     )
-    assert res is None
+    assert res.submission is None
     assert "Gitea API error: Unable to process PR git:owner/repo:123" in caplog.text
 
 
@@ -266,3 +278,75 @@ def test_init_submission_dict_scminfo(sha: str, expected_scminfo: str, _desc: st
     )
     submission = gitea._init_submission_dict(pr)  # ruff: ignore[private-member-access]
     assert submission["scminfo"] == expected_scminfo
+
+
+@pytest.mark.parametrize(
+    ("channels", "builds_acceptable", "failed_packages", "only_successful_builds", "expected", "transient"),
+    [
+        pytest.param(
+            [],
+            True,
+            [],
+            False,
+            "qem-bot found no published build results for this pull request yet.",
+            True,
+            id="no-build-results-yet",
+        ),
+        pytest.param([1], True, [], False, None, False, id="failures-allowed"),
+        pytest.param([1], True, [], True, None, False, id="builds-acceptable"),
+        pytest.param(
+            [1],
+            False,
+            ["some-package"],
+            True,
+            "At least one package of this submission is not built and published successfully.",
+            False,
+            id="failed-or-unpublished-package",
+        ),
+        pytest.param(
+            [],
+            False,
+            ["some-package"],
+            True,
+            "At least one package of this submission is not built and published successfully.",
+            False,
+            id="failed-package-without-resolvable-channel",
+        ),
+        pytest.param(
+            [],
+            False,
+            ["some-package"],
+            False,
+            "qem-bot found no published build results for this pull request yet.",
+            True,
+            id="tolerated-failure-without-resolvable-channel-stays-transient",
+        ),
+        pytest.param(
+            [1],
+            False,
+            [],
+            True,
+            "No package of this submission is built and published yet.",
+            True,
+            id="nothing-built-yet",
+        ),
+    ],
+)
+def test_skip_reason(
+    mocker: MockerFixture,
+    channels: list[Any],
+    builds_acceptable: bool,  # noqa: FBT001
+    failed_packages: list[str],
+    only_successful_builds: bool,  # noqa: FBT001
+    expected: str | None,
+    transient: bool,  # noqa: FBT001
+) -> None:
+    mocker.patch("openqabot.loader.gitea.is_build_acceptable_and_log_if_not", return_value=builds_acceptable)
+    submission = {"project": "owner/repo", "channels": channels, "failed_or_unpublished_packages": failed_packages}
+
+    expected_reason = gitea.SkipReason(expected, transient) if expected is not None else None
+
+    assert (
+        gitea._skip_reason(submission, 123, only_successful_builds=only_successful_builds)  # ruff: ignore[private-member-access]
+        == expected_reason
+    )
