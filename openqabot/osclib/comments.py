@@ -89,10 +89,11 @@ class OscCommentsEmptyError(ValueError):
         super().__init__("Empty comment.")
 
 
+COMMENT_MARKER_REGEX = re.compile(r"<!-- (?P<bot>[^ ]+)(?P<info>(?: [^= ]+=[^ ]+)*) -->")
+
+
 class CommentAPI:
     """Interface to OSC comments API."""
-
-    COMMENT_MARKER_REGEX = re.compile(r"<!-- (?P<bot>[^ ]+)(?P<info>(?: [^= ]+=[^ ]+)*) -->")
 
     def __init__(self, apiurl: str) -> None:
         """Initialize the CommentAPI class."""
@@ -165,7 +166,7 @@ class CommentAPI:
         # Case-insensitive for backwards compatibility.
         bot = bot.lower()
         for c in comments.values():
-            if not (m := self.COMMENT_MARKER_REGEX.match(c["comment"])):
+            if not (m := COMMENT_MARKER_REGEX.match(c["comment"])):
                 continue
             if bot != m.group("bot").lower():
                 continue

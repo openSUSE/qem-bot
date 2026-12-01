@@ -9,6 +9,7 @@ import re
 import sys
 from collections import Counter
 from concurrent import futures
+from dataclasses import dataclass, field
 from functools import lru_cache
 from http import HTTPStatus
 from logging import getLogger
@@ -33,6 +34,24 @@ if TYPE_CHECKING:
 JsonType = dict[str, Any] | list[Any]
 
 log = getLogger("bot.loader.gitea")
+
+
+@dataclass(frozen=True)
+class SkipReason:
+    """Why a Gitea PR yields no dashboard submission."""
+
+    reason: str
+
+
+@dataclass(frozen=True)
+class EvaluatedPR:
+    """A Gitea PR, the comments fetched for it and either its submission or its skip reason."""
+
+    pr: PullRequest
+    comments: list[Any] = field(default_factory=list)
+    submission: dict[str, Any] | None = None
+    skipped: SkipReason | None = None
+
 
 VERSION_EXTRACT_REGEX = re.compile(r"[.\d]+")
 # Regex to find all HTTPS URLs, excluding common trailing punctuation like dots or parentheses
@@ -145,9 +164,15 @@ def changed_files_url(project: str, number: int) -> str:
 
 
 def comments_url(repo_name: str, number: int) -> str:
-    """Construct the URL for PR comments."""
-    # https://docs.gitea.com/api/1.25/#tag/issue/operation/issueCreateComment
+    """Construct the URL for the list of PR comments."""
+    # https://docs.gitea.com/api/1.25/#tag/issue/operation/issueListIssueComments
     return f"repos/{repo_name}/issues/{number}/comments"
+
+
+def comment_url(repo_name: str, comment_id: int) -> str:
+    """Construct the URL for one PR comment, e.g. to patch that comment."""
+    # https://docs.gitea.com/api/1.25/#tag/issue/operation/issueEditIssueComment
+    return f"repos/{repo_name}/issues/comments/{comment_id}"
 
 
 def commit_status_url(pullrequest: PullRequest) -> str:
@@ -435,21 +460,25 @@ def _init_submission_dict(pr: PullRequest) -> dict[str, Any]:
     }
 
 
-def _validate_submission(
+def _skip_reason(
     submission: dict[str, Any],
     number: int,
     *,
     only_successful_builds: bool,
-) -> bool:
-    """Validate if the submission has channels, acceptable builds, and packages."""
+) -> str | None:
+    """Return what keeps the submission off the dashboard, or None when it can be synced."""
     if not submission["channels"]:
         log.info(
             "PR %s skipped: No channels found (check OBS_REPO_TYPE, currently '%s')",
             SubmissionKey.gitea(submission["project"], number),
             config.settings.obs_repo_type,
         )
-        return False
-    return not (only_successful_builds and not is_build_acceptable_and_log_if_not(submission, number))
+        return "No openQA channels are configured for this project/branch."
+    if not only_successful_builds or is_build_acceptable_and_log_if_not(submission, number):
+        return None
+    if submission["failed_or_unpublished_packages"]:
+        return "At least one package is not built and published successfully."
+    return "No package of this submission is built and published yet."
 
 
 def _build_submission_record(
@@ -459,32 +488,32 @@ def _build_submission_record(
     only_successful_builds: bool,
     only_requested_prs: bool,
     fake_data: bool,
-) -> dict[str, Any] | None:
+) -> EvaluatedPR:
     if pr.is_qe_excluded:
         log.info("PR %s skipped: Labeled %s", pr.key, NO_QE_LABEL)
-        return None
+        return EvaluatedPR(pr)
 
     submission = _init_submission_dict(pr)
     reviews, comments, files = _fetch_details(pr.project, pr.number, token, fake_data=fake_data)
 
     if add_reviews(submission, reviews) < 1 and only_requested_prs:
         log.info("PR %s skipped: No reviews by %s", pr.key, config.settings.obs_group)
-        return None
+        return EvaluatedPR(pr, comments)
 
     add_packages_from_files(submission, token, files, fake_data=fake_data)
 
     if not submission["packages"]:
         log.info("PR %s skipped: No packages found", pr.key)
-        return None
+        return EvaluatedPR(pr, comments, skipped=SkipReason("No packages found in this Gitea pull request."))
 
     add_comments_and_referenced_build_results(submission, comments, fake_data=fake_data)
 
-    if not _validate_submission(submission, pr.number, only_successful_builds=only_successful_builds):
-        return None
+    if reason := _skip_reason(submission, pr.number, only_successful_builds=only_successful_builds):
+        return EvaluatedPR(pr, comments, skipped=SkipReason(reason))
 
     submission["priority"], submission["emu"] = get_gitea_update_data(pr.project, pr.number)
 
-    return submission
+    return EvaluatedPR(pr, comments, submission=submission)
 
 
 def get_events_by_timeline(token: dict[str, str], repo: str, number: int) -> dict[str, dict[str, Any]]:
@@ -525,7 +554,7 @@ def make_submission_from_gitea_pr(
     only_successful_builds: bool,
     only_requested_prs: bool,
     fake_data: bool,
-) -> dict[str, Any] | None:
+) -> EvaluatedPR:
     """Create a dashboard-compatible submission record from a Gitea PR."""
     log.debug("Fetching info for PR %s from Gitea", pr.key)
     try:
@@ -538,7 +567,7 @@ def make_submission_from_gitea_pr(
         )
     except Exception:
         log.exception("Gitea API error: Unable to process PR %s", pr.key)
-        return None
+        return EvaluatedPR(pr)
 
 
 def get_submissions_from_open_prs(
@@ -548,10 +577,8 @@ def get_submissions_from_open_prs(
     only_successful_builds: bool,
     only_requested_prs: bool,
     fake_data: bool,
-) -> list[dict[str, Any]]:
-    """Convert a list of open Gitea PRs into dashboard submissions."""
-    submissions = []
-
+) -> list[EvaluatedPR]:
+    """Convert a list of open Gitea PRs into evaluated PRs."""
     # configure osc to be able to request build info from OBS
     osc.conf.get_config(override_apiurl=config.settings.obs_url)
 
@@ -567,5 +594,4 @@ def get_submissions_from_open_prs(
             )
             for pr in open_prs
         ]
-        submissions = (future.result() for future in futures.as_completed(future_sub))
-        return [sub for sub in submissions if sub]
+        return [future.result() for future in futures.as_completed(future_sub)]
