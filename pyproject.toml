@@ -49,7 +49,10 @@ dev = [
     "vulture==2.16",
     "ty==0.0.82",
     "pre-commit==4.6.1",
-    "gitlint==0.19.1",
+    # gitlint-core only: the "gitlint" wrapper requires its trusted-deps extra,
+    # which pins sh==1.14.3 (< 2.2.4, GHSA-q38v-wp89-2w55). Keep in sync with
+    # .pre-commit-config.yaml and .github/workflows/ci.yml.
+    "gitlint-core==0.19.1",
 ]
 
 [tool.pytest_env]

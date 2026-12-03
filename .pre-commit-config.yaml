@@ -6,8 +6,17 @@ repos:
       - id: end-of-file-fixer
       - id: check-yaml
       - id: check-added-large-files
-  - repo: https://github.com/jorisroovers/gitlint
-    rev: v0.19.1
+  - repo: local
     hooks:
       - id: gitlint
+        name: gitlint
+        entry: gitlint
+        language: python
+        # gitlint-core's base dependency is sh>=1.13.0; only the extra pins
+        # sh==1.14.3 (< 2.2.4, GHSA-q38v-wp89-2w55). gitlint imports sh only
+        # with GITLINT_USE_SH_LIB=1, so the default subprocess path needs no
+        # extra and resolves sh 2.x.
+        # Keep in sync with pyproject.toml and .github/workflows/ci.yml.
+        additional_dependencies: ["gitlint-core==0.19.1"]
+        args: [--staged, --msg-filename]
         stages: [commit-msg]
