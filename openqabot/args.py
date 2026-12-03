@@ -403,7 +403,7 @@ def full_run(
         typer.Option(
             "-I",
             "--submission",
-            help="Submission ID (to process only a single submission)",
+            help="Submission ID as '<type>:<project>:<id>' (to process only a single submission)",
         ),
     ] = None,
 ) -> None:
@@ -433,7 +433,7 @@ def submissions_run(
         typer.Option(
             "-I",
             "--submission",
-            help="Submission ID (to process only a single submission)",
+            help="Submission ID as '<type>:<project>:<id>' (to process only a single submission)",
         ),
     ] = None,
 ) -> None:
@@ -597,7 +597,7 @@ def sub_approve(  # ruff: ignore[too-many-arguments]
         typer.Option(
             "-I",
             "--submission",
-            help="Submission ID (to approve only a single submission)",
+            help="Submission ID as '<type>:<project>:<id>' (to approve only a single submission)",
         ),
     ] = None,
     comment: comment_option = True,
@@ -690,13 +690,6 @@ def increment_approve(  # ruff: ignore[too-many-arguments]
             help="The project on OBS to monitor. Schedule jobs for (if --schedule is specified) and approve (if all tests passed)",  # ruff: ignore[line-too-long]
         ),
     ] = "TEST",
-    diff_project_suffix: Annotated[
-        str,
-        typer.Option(
-            "--diff-project-suffix",
-            help="The project on OBS to compute a package diff to",
-        ),
-    ] = "PUBLISH/product",
     distri: Annotated[
         str,
         typer.Option(
@@ -772,7 +765,7 @@ def increment_approve(  # ruff: ignore[too-many-arguments]
         Path | None,
         typer.Option(
             "--increment-config",
-            help="Use configuration from the specified YAML document instead of arguments",
+            help="DEPRECATED: Ignored, increment definitions are read from the global --configs option",
         ),
     ] = None,
     comment: comment_option = True,
@@ -784,9 +777,12 @@ def increment_approve(  # ruff: ignore[too-many-arguments]
     """Approve the most recent product increment for an OBS project if tests passed."""
     args = ctx.obj
     _require_token(args)
+    if increment_config is not None:
+        log.warning(
+            "Option '--increment-config' is deprecated and ignored, increment definitions are read from '--configs'"
+        )
     args.project_base = project_base
     args.build_project_suffix = build_project_suffix
-    args.diff_project_suffix = diff_project_suffix
     args.distri = distri
     args.version = version
     args.flavor = flavor
@@ -798,7 +794,6 @@ def increment_approve(  # ruff: ignore[too-many-arguments]
     args.build_listing_sub_path = build_listing_sub_path
     args.build_regex = build_regex
     args.product_regex = product_regex
-    args.increment_config = increment_config
     args.comment = comment
 
     _apply_detailed_comment_options(

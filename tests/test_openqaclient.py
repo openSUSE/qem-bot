@@ -10,11 +10,13 @@ from unittest.mock import patch
 import pytest
 import requests
 import responses
+from openqa_client.exceptions import ConnectionError as OpenQAConnectionError
 from openqa_client.exceptions import RequestError
+from pytest_mock import MockerFixture
 from responses import matchers
 
 from openqabot.config import settings
-from openqabot.errors import PostOpenQAError
+from openqabot.errors import JobNotFoundError, PostOpenQAError
 from openqabot.openqa import OpenQAInterface as oQAI
 
 
@@ -109,6 +111,26 @@ def test_get_methods_handle_errors_gracefully() -> None:
         assert not client.get_single_job(42)
         assert client.get_jobs_by_ids([1, 2]) == []
         assert client.get_older_jobs(42, 0) == {"data": []}
+
+
+def test_get_single_job_raise_errors_job_not_found() -> None:
+    client = oQAI()
+    error = RequestError("GET", "no.where", 404, "not found")
+    with (
+        patch("openqabot.openqa.OpenQA_Client.openqa_request", side_effect=error),
+        pytest.raises(JobNotFoundError, match="Job 42 not found on openQA"),
+    ):
+        client.get_single_job(42, raise_errors=True)
+
+
+def test_get_single_job_raise_errors_other_error() -> None:
+    client = oQAI()
+    error = RequestError("GET", "no.where", 500, "no text")
+    with (
+        patch("openqabot.openqa.OpenQA_Client.openqa_request", side_effect=error),
+        pytest.raises(RequestError),
+    ):
+        client.get_single_job(42, raise_errors=True)
 
 
 @responses.activate
@@ -271,3 +293,155 @@ def test_enrich_stats() -> None:
     enriched = client.enrich_stats(stats, job_map)
     assert enriched["passed"]["job1"]["group"] == "G1"
     assert "group" not in enriched["failed"]["job2"]
+
+
+@pytest.mark.parametrize(
+    ("dry", "status", "expect_applied", "expect_not_found"),
+    [
+        pytest.param(True, None, True, False, id="dry-run-skips-request"),
+        pytest.param(False, None, True, False, id="success"),
+        pytest.param(False, 404, False, True, id="job-gone-marks-obsolete"),
+        pytest.param(False, 500, False, False, id="other-error-logged"),
+    ],
+)
+def test_set_priority_outcomes(
+    mocker: MockerFixture,
+    *,
+    dry: bool,
+    status: int | None,
+    expect_applied: bool,
+    expect_not_found: bool,
+) -> None:
+    client = oQAI()
+    client.dry = dry
+    client.retries = 0
+    request = mocker.patch("openqabot.openqa.OpenQA_Client.openqa_request")
+    if status is not None:
+        request.side_effect = RequestError("POST", "no.where", status, "text")
+    handle_not_found = mocker.patch.object(client, "handle_job_not_found")
+
+    assert client.set_priority(42, 60) is expect_applied
+    assert request.called is (not dry)
+    assert handle_not_found.called is expect_not_found
+
+
+def test_set_priority_posts_prio_parameter(mocker: MockerFixture) -> None:
+    client = oQAI()
+    client.retries = 3
+    request = mocker.patch("openqabot.openqa.OpenQA_Client.openqa_request")
+    assert client.set_priority(42, 60)
+    request.assert_called_once_with("POST", "jobs/42/prio", data={"prio": 60}, retries=3)
+
+
+def test_set_priority_connection_error_returns_false(mocker: MockerFixture) -> None:
+    client = oQAI()
+    client.retries = 0
+    request = mocker.patch(
+        "openqabot.openqa.OpenQA_Client.openqa_request",
+        side_effect=OpenQAConnectionError(requests.exceptions.ConnectionError()),
+    )
+    handle_not_found = mocker.patch.object(client, "handle_job_not_found")
+
+    assert client.set_priority(42, 60) is False
+    request.assert_called_once()
+    handle_not_found.assert_not_called()
+
+
+def test_get_scheduled_jobs_by_build_queries_and_drops_devel_groups(mocker: MockerFixture) -> None:
+    client = oQAI()
+    client.retries = 2
+    jobs = [{"id": 1, "group_id": 10}, {"id": 2, "group_id": 20}]
+    request = mocker.patch("openqabot.openqa.OpenQA_Client.openqa_request", return_value={"jobs": jobs})
+    mocker.patch.object(client, "is_in_devel_group", side_effect=lambda job: job["id"] == 2)
+
+    assert client.get_scheduled_jobs_by_build(":smelt:1:pkg", distri="SLES", version="15-SP3", flavor="AAA") == [
+        {"id": 1, "group_id": 10}
+    ]
+    request.assert_called_once_with(
+        "GET",
+        "jobs",
+        {
+            "scope": "relevant",
+            "latest": "1",
+            "state": "scheduled",
+            "build": ":smelt:1:pkg",
+            "distri": "SLES",
+            "version": "15-SP3",
+            "flavor": "AAA",
+            "limit": 1000,
+            "offset": 0,
+        },
+        retries=2,
+    )
+
+
+def test_get_scheduled_jobs_by_build_paginates(mocker: MockerFixture) -> None:
+    mocker.patch("openqabot.openqa.SCHEDULED_JOBS_PAGE", 2)
+    client = oQAI()
+    pages = [{"jobs": [{"id": 1}, {"id": 2}]}, {"jobs": [{"id": 3}]}]
+    request = mocker.patch("openqabot.openqa.OpenQA_Client.openqa_request", side_effect=pages)
+    mocker.patch.object(client, "is_in_devel_group", return_value=False)
+
+    jobs = client.get_scheduled_jobs_by_build(":smelt:1:pkg")
+    assert jobs is not None
+    assert [job["id"] for job in jobs] == [1, 2, 3]
+    assert [invocation.args[2]["offset"] for invocation in request.call_args_list] == [0, 2]
+
+
+def test_get_scheduled_jobs_by_build_empty_page_returns_empty(mocker: MockerFixture) -> None:
+    client = oQAI()
+    mocker.patch("openqabot.openqa.OpenQA_Client.openqa_request", return_value={})
+
+    assert client.get_scheduled_jobs_by_build(":smelt:1:pkg") == []
+
+
+def test_get_scheduled_jobs_by_build_ignores_non_mapping_entries(mocker: MockerFixture) -> None:
+    client = oQAI()
+    mocker.patch("openqabot.openqa.OpenQA_Client.openqa_request", return_value={"jobs": ["broken", {"id": 1}]})
+    mocker.patch.object(client, "is_in_devel_group", return_value=False)
+
+    assert client.get_scheduled_jobs_by_build(":smelt:1:pkg") == [{"id": 1}]
+
+
+def test_get_scheduled_jobs_by_build_request_error_returns_none() -> None:
+    client = oQAI()
+    error = RequestError("GET", "no.where", 500, "no text")
+    with patch("openqabot.openqa.OpenQA_Client.openqa_request", side_effect=error):
+        assert client.get_scheduled_jobs_by_build(":smelt:1:pkg") is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(OpenQAConnectionError(requests.exceptions.ConnectionError()), id="openqa-client-connection"),
+        pytest.param(requests.exceptions.ConnectionError(), id="requests-connection"),
+        pytest.param(requests.exceptions.Timeout(), id="requests-timeout"),
+    ],
+)
+def test_get_scheduled_jobs_by_build_connection_error_returns_none(error: Exception) -> None:
+    client = oQAI()
+    with patch("openqabot.openqa.OpenQA_Client.openqa_request", side_effect=error):
+        assert client.get_scheduled_jobs_by_build(":smelt:1:pkg") is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(RequestError("GET", "no.where", 500, "no text"), id="request-error"),
+        pytest.param(OpenQAConnectionError(requests.exceptions.ConnectionError()), id="connection-error"),
+    ],
+)
+def test_is_devel_group_propagates_api_error(mocker: MockerFixture, error: Exception) -> None:
+    client = oQAI()
+    mocker.patch("openqabot.openqa.OpenQA_Client.openqa_request", side_effect=error)
+
+    with pytest.raises(type(error)):
+        client.is_devel_group(10)
+
+
+def test_get_scheduled_jobs_by_build_tolerates_group_lookup_error(mocker: MockerFixture) -> None:
+    client = oQAI()
+    mocker.patch("openqabot.openqa.OpenQA_Client.openqa_request", return_value={"jobs": [{"id": 1, "group_id": 10}]})
+    mocker.patch.object(client, "is_in_devel_group", side_effect=RequestError("GET", "no.where", 500, "no text"))
+
+    assert client.get_scheduled_jobs_by_build(":smelt:1:pkg") is None

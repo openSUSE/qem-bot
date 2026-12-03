@@ -7,15 +7,19 @@ from __future__ import annotations
 import json
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, NamedTuple
+from urllib.parse import urlencode
 
 import requests
+from openqa_client.exceptions import OpenQAClientError
 
 from openqabot.config import OBSOLETE_PARAMS, settings
 from openqabot.errors import DashboardError
 from openqabot.loader import gitea
 from openqabot.pc_helper import apply_pc_tools_image, apply_publiccloud_pint_image
+from openqabot.priority import openqa_priority
 from openqabot.utils import retry3 as retried_requests
 
+from . import reprioritize
 from .baseconf import BaseConf, JobConfig
 from .types import ChannelType, ProdVer, Repos, get_channel_type
 
@@ -23,6 +27,7 @@ if TYPE_CHECKING:
     from .submission import Submission
 
 log = getLogger("bot.types.submissions")
+
 
 VALID_FLAVOR_KEYS = frozenset({
     "archs",
@@ -108,11 +113,11 @@ class Submissions(BaseConf):
         return chan.product, chan.version, chan.arch
 
     @staticmethod
-    def _get_scheduled_jobs(sub_id: int, submission_type: str | None = None) -> list[dict[str, Any]]:
+    def _get_scheduled_jobs(sub_id: int, project: str, submission_type: str) -> list[dict[str, Any]]:
         """Fetch scheduled jobs from the dashboard, raising DashboardError on failure."""
+        url = settings.dashboard_url("api", "incident_settings", sub_id)
+        params = {"project": project, "type": submission_type}
         try:
-            url = settings.dashboard_url("api", "incident_settings", sub_id)
-            params = {"type": submission_type} if submission_type else {}
             res = retried_requests.get(url, headers=settings.dashboard_token_dict, params=params).json()
         except (requests.exceptions.RequestException, json.JSONDecodeError) as e:
             log.exception("Dashboard API error: Could not retrieve scheduled jobs for submission %s", sub_id)
@@ -120,26 +125,31 @@ class Submissions(BaseConf):
         return res if isinstance(res, list) else []
 
     @staticmethod
-    def is_scheduled_job(ctx: SubContext, ver: str, submission_type: str | None = None) -> bool:
-        """Check if a job is already scheduled in the dashboard.
+    def find_scheduled_job(ctx: SubContext, ver: str, submission_type: str) -> dict[str, Any] | None:
+        """Return the dashboard row of the already scheduled job matching this context, if any.
 
         If the dashboard API fails, treat the job as already scheduled so a
-        transient error does not trigger an unnecessary reschedule.
+        transient error does not trigger an unnecessary reschedule; the error
+        is signalled by returning an empty placeholder row.
         """
         if not (revs := ctx.sub.revisions_with_fallback(ctx.arch, ver)):
-            return False
+            return None
 
         try:
-            jobs = Submissions._get_scheduled_jobs(ctx.sub.id, submission_type)
+            jobs = Submissions._get_scheduled_jobs(ctx.sub.id, ctx.sub.project, submission_type)
         except DashboardError:
-            return True
+            return {}
 
-        return any(
-            job["flavor"] == ctx.flavor
-            and job["arch"] == ctx.arch
-            and job["version"] == ver
-            and job.get("settings", {}).get("REPOHASH") == revs
-            for job in jobs
+        return next(
+            (
+                job
+                for job in jobs
+                if job["flavor"] == ctx.flavor
+                and job["arch"] == ctx.arch
+                and job["version"] == ver
+                and job.get("settings", {}).get("REPOHASH") == revs
+            ),
+            None,
         )
 
     def make_repo_url(self, sub: Submission, chan: Repos) -> str:
@@ -211,10 +221,16 @@ class Submissions(BaseConf):
         if self._is_invalid_package_or_channel(ctx, matches):
             return True
 
-        if not cfg.ignore_onetime and self.is_scheduled_job(
-            ctx, self.settings["VERSION"], submission_type=ctx.sub.type
+        if (
+            not cfg.ignore_onetime
+            and (matched := self.find_scheduled_job(ctx, self.settings["VERSION"], submission_type=ctx.sub.type))
+            is not None
         ):
             log.info("Submission %s already scheduled for %s on %s", ctx.sub, ctx.flavor, ctx.arch)
+            try:
+                reprioritize.scheduled(ctx, matched, self.get_priority(ctx))
+            except (OpenQAClientError, requests.exceptions.RequestException):
+                log.exception("Reprioritizing submission %s failed, scheduling continues", ctx.sub)
             return True
 
         return self._is_kernel_missing_repo(ctx.sub, ctx.flavor, matches)
@@ -231,6 +247,7 @@ class Submissions(BaseConf):
             else self.settings["VERSION"],
             "DISTRI": self.settings["DISTRI"],
             "INCIDENT_ID": sub.id,
+            "QEM_DASHBOARD_PROJECT": sub.project,
             "SUBMISSION_ID": f"{sub.type}:{sub.id}",
             "REPOHASH": revs,
             "BUILD": f":{sub.type}:{sub.id}:{sub.packages[0]}",
@@ -242,17 +259,22 @@ class Submissions(BaseConf):
 
     @staticmethod
     def get_priority(ctx: SubContext) -> int:
-        """Calculate job priority for a submission."""
+        """Compute the openQA priority so urgent non-EMU submissions sort below prio 60.
+
+        Higher submission priority yields a lower openQA value, which is scheduled earlier.
+        Without a submission priority the result is ``default_prio`` plus 10. ``*Minimal`` flavors
+        shift the result by -5 and EMU submissions by -30. ``override_priority`` replaces the
+        computed value and is expressed relative to the default of 50 (``default_prio``).
+        """
         sub, flavor, data = ctx.sub, ctx.flavor, ctx.data
         if "override_priority" in data:
-            delta_prio = data["override_priority"] - 50
-        else:
-            delta_prio = 5 if flavor.endswith("Minimal") else 10
-            if sub.emu:
-                delta_prio = -20
-            if sub.priority is not None:
-                delta_prio -= sub.priority // settings.priority_scale
-        return settings.base_prio + delta_prio
+            return settings.default_prio + data["override_priority"] - 50
+        offset = -5 if flavor.endswith("Minimal") else 0
+        if sub.emu:
+            offset = -30
+        if sub.priority is None:
+            return settings.default_prio + 10 + offset
+        return openqa_priority(settings.priority_offset, settings.priority_scale, sub.priority) + offset
 
     @staticmethod
     def apply_params_expand(settings: dict[str, Any], data: dict[str, Any], flavor: str) -> bool:
@@ -268,14 +290,20 @@ class Submissions(BaseConf):
 
     @staticmethod
     def add_metadata_urls(settings_data: dict[str, Any], sub: Submission) -> None:
-        """Add source and dashboard URLs to settings."""
-        url = (
-            f"{settings.gitea_url}/products/{sub.project}/pulls/{sub.id}"
-            if get_channel_type(sub.project) == ChannelType.SLFO
-            else f"{settings.smelt_url}/incident/{sub.id}"
-        )
+        """Add the source and dashboard URLs to settings.
+
+        Gitea submissions link to ``{gitea_url}/{project}/pulls/{id}``, where
+        ``project`` is the ``owner/repo`` path; other submissions link to the
+        SMELT incident. The dashboard URL carries the ``project`` and ``type``
+        query parameters that identify the incident there.
+        """
+        if sub.is_gitea:
+            url = f"{settings.gitea_url}/{sub.project}/pulls/{sub.id}"
+        else:
+            url = f"{settings.smelt_url}/incident/{sub.id}"
         settings_data["__SOURCE_CHANGE_URL"] = url
-        settings_data["__DASHBOARD_INCIDENT_URL"] = settings.dashboard_url("incident", sub.id)
+        query = urlencode({"project": sub.project, "type": sub.type})
+        settings_data["__DASHBOARD_INCIDENT_URL"] = f"{settings.dashboard_url('incident', sub.id)}?{query}"
 
     @staticmethod
     def apply_pc_images(settings: dict[str, Any]) -> dict[str, Any] | None:
@@ -349,6 +377,7 @@ class Submissions(BaseConf):
             "api": "api/incident_settings",
             "qem": {
                 "incident": ctx.sub.id,
+                "project": ctx.sub.project,
                 "type": ctx.sub.type,
                 "arch": ctx.arch,
                 "flavor": ctx.flavor,

@@ -4,10 +4,9 @@
 
 from __future__ import annotations
 
-import datetime
 import logging
 from collections import defaultdict
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -54,6 +53,7 @@ def submission_mock(mocker: MockerFixture) -> Any:
     ) -> MagicMock:
         sub = mocker.MagicMock(spec=Submission)
         sub.id = sub_id
+        sub.project = f"SUSE:Maintenance:{sub_id}"
         sub.livepatch = None
         sub.staging = staging
         sub.channels = [Repos(product=product, version=version, arch=arch)]
@@ -200,20 +200,20 @@ def test_aggregate_call_pc_pint_fail(
     ids=["same-day", "prior-day-unchanged-repo"],
 )
 def test_get_buildnr_same_repohash_skips(old_build_days_ago: int) -> None:
-    old_date = datetime.datetime.now(tz=UTC).date() - datetime.timedelta(days=old_build_days_ago)
+    old_date = datetime.now(tz=UTC).date() - timedelta(days=old_build_days_ago)
     old_build = old_date.strftime("%Y%m%d") + "-1"
     with pytest.raises(SameBuildExistsError):
         Aggregate.get_buildnr("hash", "hash", old_build)
 
 
 def test_get_buildnr_new_repohash_increments_same_day() -> None:
-    today = datetime.datetime.now(tz=UTC).date().strftime("%Y%m%d")
+    today = datetime.now(tz=UTC).date().strftime("%Y%m%d")
     assert Aggregate.get_buildnr("new", "old", today + "-1") == today + "-2"
 
 
 def test_get_buildnr_new_repohash_resets_on_new_day() -> None:
-    today = datetime.datetime.now(tz=UTC).date().strftime("%Y%m%d")
-    old_build = (datetime.datetime.now(tz=UTC).date() - datetime.timedelta(days=2)).strftime("%Y%m%d") + "-5"
+    today = datetime.now(tz=UTC).date().strftime("%Y%m%d")
+    old_build = (datetime.now(tz=UTC).date() - timedelta(days=2)).strftime("%Y%m%d") + "-5"
     assert Aggregate.get_buildnr("new", "old", old_build) == today + "-1"
 
 
@@ -343,7 +343,7 @@ def test_process_arch_onetime_skip(aggregate_factory: Any, config: dict, mocker:
     acc = aggregate_factory("product", config=config)
     acc.onetime = True
     mocker.patch("openqabot.types.aggregate.merge_repohash", return_value="new")
-    today = datetime.datetime.now(tz=UTC).date().strftime("%Y%m%d")
+    today = datetime.now(tz=UTC).date().strftime("%Y%m%d")
     mocker.patch(
         "openqabot.types.aggregate.dashboard.get_json", return_value=[{"build": today + "-1", "repohash": "old"}]
     )
@@ -374,15 +374,27 @@ def test_aggregate_call_pc_tools_success(aggregate_factory: Any, submission_mock
     assert res[0]["openqa"]["PUBLIC_CLOUD_TOOLS_IMAGE_BASE"] == "Base"
 
 
-def test_aggregate_priority(aggregate_factory: Any, submission_mock: Any, mocker: MockerFixture) -> None:
+@pytest.mark.parametrize(
+    ("priority", "expected_prio"),
+    [
+        (100, 300),
+        (650, 190),
+        (1500, 20),
+        (1547, 11),
+        (2000, -80),
+    ],
+)
+def test_aggregate_priority(
+    aggregate_factory: Any, submission_mock: Any, mocker: MockerFixture, priority: int, expected_prio: int
+) -> None:
     acc = aggregate_factory("product", config={"FLAVOR": "None", "archs": ["A"], "test_issues": {"I": "P:V"}})
     mocker.patch("openqabot.types.aggregate.merge_repohash", return_value="hash")
     mocker.patch("openqabot.types.aggregate.dashboard.get_json", return_value=[{"build": "old", "repohash": "old"}])
 
     sub = submission_mock(product="P", version="V", arch="A")
-    sub.priority = 100
+    sub.priority = priority
     res = acc([sub], ci_url=None)
-    assert res[0]["openqa"]["_PRIORITY"] == 45
+    assert res[0]["openqa"]["_PRIORITY"] == expected_prio
 
 
 def test_aggregate_multiple_priority(aggregate_factory: Any, submission_mock: Any, mocker: MockerFixture) -> None:
@@ -399,7 +411,7 @@ def test_aggregate_multiple_priority(aggregate_factory: Any, submission_mock: An
     sub2.id = 2
     sub2.priority = 200
     res = acc([sub1, sub2], ci_url=None)
-    assert res[0]["openqa"]["_PRIORITY"] == 40
+    assert res[0]["openqa"]["_PRIORITY"] == 280
 
 
 def test_process_arch_same_build_exists(
@@ -409,7 +421,7 @@ def test_process_arch_same_build_exists(
     config = {"FLAVOR": "None", "archs": ["A"], "test_issues": {"I": "P:V"}}
     acc = aggregate_factory("product", config=config)
     mocker.patch("openqabot.types.aggregate.merge_repohash", return_value="same")
-    today = datetime.datetime.now(tz=UTC).date().strftime("%Y%m%d")
+    today = datetime.now(tz=UTC).date().strftime("%Y%m%d")
     mocker.patch(
         "openqabot.types.aggregate.dashboard.get_json", return_value=[{"build": today + "-1", "repohash": "same"}]
     )
@@ -439,7 +451,7 @@ def test_aggregate_duplicate_submissions(aggregate_factory: Any, submission_mock
 
     assert res is not None
     assert len(res["qem"]["incidents"]) == 1
-    assert res["qem"]["incidents"][0] == 123
+    assert res["qem"]["incidents"][0]["number"] == 123
 
 
 @pytest.mark.parametrize(
@@ -492,6 +504,7 @@ def test_aggregate_url_format(aggregate_factory: Any, mocker: MockerFixture) -> 
     )
     sub = mocker.MagicMock(spec=Submission)
     sub.id = 42
+    sub.project = "SUSE:Maintenance:42"
     sub.type = "smelt"
     sub.livepatch = False
     sub.staging = False
@@ -516,6 +529,7 @@ def test_aggregate_url_format(aggregate_factory: Any, mocker: MockerFixture) -> 
 
     assert res is not None
     dashboard_url = res["openqa"]["__DASHBOARD_INCIDENTS_URL"]
-    assert "?type=" not in dashboard_url
     assert "/incident/42" in dashboard_url
-    assert "smelt" not in dashboard_url  # Should be clean of type if it's the default
+    # The dashboard URL must disambiguate same-numbered incidents by project and type.
+    assert "project=SUSE%3AMaintenance%3A42" in dashboard_url
+    assert "type=smelt" in dashboard_url

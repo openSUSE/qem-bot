@@ -44,6 +44,11 @@ Feel free to add issues in github or send pull requests.
 * For git commit messages use the rules stated on
   [How to Write a Git Commit Message](http://chris.beams.io/posts/git-commit/)
   as a reference.
+* Never leave `fixup!`, `squash!` or `amend!` commits in a branch: the CI commit
+  message check rejects them. `gitlint --commits` skips cleanup commits unless
+  `general.ignore-fixup-commits`, `general.ignore-squash-commits` and
+  `general.ignore-fixup-amend-commits` are each set to `false` with `-c`, which
+  is what CI does.
 * Every commit MUST ensure full statement and branch coverage.
 * Run `make tidy` before committing changes to format code according to our
   standards. Preferably also run other tests as described in the subsequent
@@ -62,6 +67,9 @@ an environment variable, declare `envvar=` on the `typer.Option` in `args.py`
 The test `test_cli_envvars_covered_by_settings` in `tests/test_config.py`
 enforces this automatically.
 
+Product data YAML is parsed with the YAML 1.2 core schema plus merge keys via
+[`openqabot/yaml12.py`](../openqabot/yaml12.py); the loader comparison behind that
+choice is recorded in [the YAML parser notes](yaml-parser.md).
 
 ## Local testing
 
@@ -217,7 +225,7 @@ You can also test the increment approval, e.g.:
 python3 ./qem-bot.py --debug --dry -t not-secret -i 'http://[::1]:9526' increment-approve --accepted --request-id 391430 --flavor Online-Increments --schedule --diff-project-suffix none
 ```
 
-In production you should specify the config via `--config`, though. Check out
+In production you should specify the config via `--configs`, though. Check out
 [the config documentation](config.md) for details. It also explains what
 this command does step by step.
 

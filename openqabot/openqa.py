@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 import requests
 from openqa_client.client import OpenQA_Client
-from openqa_client.exceptions import RequestError
+from openqa_client.exceptions import OpenQAClientError, RequestError
 
 import openqabot.config as config_module
 from openqabot import config
@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("bot.openqa")
 
 MAX_JOBS_PER_API_REQUEST = 200
+SCHEDULED_JOBS_PAGE = 1000
 ENRICH_KEYS = ("group_id", "group", "build", "distri", "version", "flavor", "arch", "name")
 
 
@@ -124,11 +125,22 @@ class OpenQAInterface:
         )  # ID of Development Group
 
     @lru_cache(maxsize=256)  # ruff: ignore[cached-instance-method]
-    def get_single_job(self, job_id: int) -> dict[str, Any] | None:
-        """Fetch details for a single job."""
+    def get_single_job(self, job_id: int, *, raise_errors: bool = False) -> dict[str, Any] | None:
+        """Fetch details for a single job.
+
+        By default any openQA ``RequestError`` is masked and ``None`` is
+        returned so callers can treat a missing job as a normal condition. With
+        ``raise_errors`` set, a 404 raises ``JobNotFoundError`` and other
+        failures propagate, which lets callers tell a missing job apart from an
+        openQA API error.
+        """
         try:
             return self.openqa.openqa_request("GET", f"jobs/{job_id}")["job"]
-        except RequestError:
+        except RequestError as e:
+            if raise_errors:
+                if e.status_code == HTTPStatus.NOT_FOUND:
+                    raise JobNotFoundError(job_id) from e
+                raise
             log.exception("openQA API error when fetching job %s", job_id)
         return None
 
@@ -145,6 +157,65 @@ class OpenQAInterface:
             except RequestError:
                 log.exception("openQA API error when fetching multiple jobs")
         return results
+
+    def get_scheduled_jobs_by_build(
+        self,
+        build: str,
+        *,
+        distri: str | None = None,
+        version: str | None = None,
+        flavor: str | None = None,
+        arch: str | None = None,
+    ) -> list[dict[str, Any]] | None:
+        """Fetch relevant, scheduled jobs of a build and one submission, excluding devel groups.
+
+        The returned jobs are read page by page because openQA caps a ``jobs`` query at its
+        configured default limit. A job group lookup error counts as an openQA query failure,
+        which a caller must not mistake for a build whose jobs have all started: reporting one
+        development group as unknown would silently drop jobs, so this stays a local decision
+        instead of loosening the shared ``is_devel_group`` helper.
+        """
+        params = {
+            "scope": "relevant",
+            "latest": "1",
+            "state": "scheduled",
+            "build": build,
+            **{
+                key: value
+                for key, value in {"distri": distri, "version": version, "flavor": flavor, "arch": arch}.items()
+                if value
+            },
+        }
+        jobs: list[dict[str, Any]] = []
+        try:
+            while page := self.openqa.openqa_request(
+                "GET", "jobs", {**params, "limit": SCHEDULED_JOBS_PAGE, "offset": len(jobs)}, retries=self.retries
+            ).get("jobs", []):
+                jobs.extend(page)
+                if len(page) < SCHEDULED_JOBS_PAGE:
+                    break
+            return [job for job in jobs if isinstance(job, dict) and not self.is_in_devel_group(job)]
+        except (OpenQAClientError, requests.exceptions.RequestException):
+            log.exception("openQA API error when fetching scheduled jobs for build %s", build)
+            return None
+
+    def set_priority(self, job_id: int, prio: int) -> bool:
+        """Set the priority of a scheduled openQA job, returning whether it was applied."""
+        if self.dry:
+            log.info("openQA job %s priority set to %s skipped due dry run mode", job_id, prio)
+            return True
+        try:
+            self.openqa.openqa_request("POST", f"jobs/{job_id}/prio", data={"prio": prio}, retries=self.retries)
+        except RequestError as e:
+            if e.status_code == HTTPStatus.NOT_FOUND:
+                self.handle_job_not_found(job_id)
+            else:
+                log.exception("openQA API error when setting priority of job %s", job_id)
+            return False
+        except (OpenQAClientError, requests.exceptions.RequestException):
+            log.exception("openQA API error when setting priority of job %s", job_id)
+            return False
+        return True
 
     def is_in_devel_group(self, job: dict[str, Any]) -> bool:
         """Check if a job belongs to a development group."""
