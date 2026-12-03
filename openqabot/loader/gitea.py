@@ -13,9 +13,7 @@ from concurrent import futures
 from dataclasses import dataclass, field
 from functools import lru_cache
 from http import HTTPStatus
-from io import BytesIO
 from logging import getLogger
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import osc.conf
@@ -27,16 +25,19 @@ from osc.connection import http_GET
 from osc.core import MultibuildFlavorResolver
 
 from openqabot import config
+from openqabot.loader.fixtures import read_utf8, read_xml
+from openqabot.loader.parentbuild import filter_archs_by_parent_results
+from openqabot.loader.productcompose import ARCHS, get_productcompose_packages_per_arch, safe_fake_project
 from openqabot.loader.smelt import get_gitea_update_data
-from openqabot.types.pullrequest import PullRequest
+from openqabot.types.pullrequest import NO_QE_LABEL, PullRequest
+from openqabot.types.submission_key import SubmissionKey
+from openqabot.types.types import ChannelType, get_channel_type
 from openqabot.utils import retry10_gitea as retried_requests
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from openqabot.types.types import Repos
-
-ARCHS = {"x86_64", "aarch64", "ppc64le", "s390x"}
 
 JsonType = dict[str, Any] | list[Any]
 
@@ -57,6 +58,7 @@ class BuildResults:
 PROJECT_PRODUCT_REGEX = re.compile(r".*:PullRequest:\d+:(.*)")
 SCMSYNC_REGEX = re.compile(r".*/products/(.*)#([\d\.]{2,6})$")
 VERSION_EXTRACT_REGEX = re.compile(r"[.\d]+")
+VERSION_TOKEN_REGEX = re.compile(r"\d+(?:\.\d+)*")
 OBS_PROJECT_SHOW_REGEX = re.compile(r".*/project/show/([^/\s\?\#\)]+)")
 # Regex to find all HTTPS URLs, excluding common trailing punctuation like dots or parentheses
 # that are likely part of the surrounding text (e.g. at the end of a sentence or in Markdown).
@@ -140,12 +142,6 @@ def patch_json(query: str, token: dict[str, str], post_data: JsonType, host: str
 
 
 @lru_cache(maxsize=128)
-def read_utf8(name: str) -> str:
-    """Read a UTF-8 encoded response file."""
-    return Path(f"tests/fixtures/responses/{name}").read_text(encoding="utf8")
-
-
-@lru_cache(maxsize=128)
 def read_json_file(name: str) -> JsonType:
     """Read a JSON response file."""
     return json.loads(read_utf8(name + ".json"))
@@ -158,12 +154,6 @@ def read_json_file_list(name: str) -> list[Any]:
         msg = f"JSON response file '{name}' returned {type(res).__name__} instead of list"
         raise TypeError(msg)
     return res
-
-
-@lru_cache(maxsize=128)
-def read_xml(name: str) -> etree.ElementTree:
-    """Read an XML response file."""
-    return etree.parse(BytesIO(read_utf8(name + ".xml").encode("utf-8")))
 
 
 def reviews_url(repo_name: str, number: int) -> str:
@@ -206,6 +196,62 @@ def get_product_name_and_version_from_scmsync(scmsync_url: str) -> tuple[str, st
     return (m.group(1), m.group(2)) if m else ("", "")
 
 
+def _split_repo_dir_name(name: str) -> tuple[str, str]:
+    """Split a repository directory name such as `SLES-SAP-16.1-ppc64le` into product and arch."""
+    name = name.rstrip("/")
+    for suffix in ("-Debug", "-Source"):
+        name = name.removesuffix(suffix)
+    parts = name.split("-")
+    version_index = next((index for index, part in enumerate(parts) if VERSION_TOKEN_REGEX.fullmatch(part)), None)
+    return ("-".join(parts[:version_index]), parts[-1]) if version_index else ("", "")
+
+
+@lru_cache(maxsize=2048)
+def published_products(obs_project: str, arch: str) -> frozenset[str]:
+    """Return the products that an OBS project publishes for one architecture.
+
+    An empty result also means that the listing could not be read, so callers keep their defaults.
+    """
+    repository = config.settings.obs_repo_type or "product"
+    url = f"{config.settings.obs_download_url}/{obs_project.replace(':', ':/')}/{repository}/repo/"
+    try:
+        response = retried_requests.get(url, params={"jsontable": 1})
+        response.raise_for_status()
+        names = [entry["name"] for entry in response.json()["data"]]
+    except (KeyError, TypeError, ValueError, requests.exceptions.RequestException) as e:
+        log.debug("Could not read the published products of %s: %s", obs_project, e)
+        return frozenset()
+    return frozenset(
+        product for product, entry_arch in map(_split_repo_dir_name, names) if product and entry_arch == arch
+    )
+
+
+def product_names_for_channel(repo: Repos, product_repo: list[str] | str | None) -> list[str]:
+    """Return the products whose repos a job reads from a channel's subproject.
+
+    A configured `product_repo` list applies only to subprojects that publish the channel's own
+    product, e.g. the `SLES` subproject serves `SLES`, `SLES-HA` and `SLES-SAP` while the
+    `SLES-NVIDIA` subproject publishes only `SLES-NVIDIA`. Other channels read the product their
+    subproject publishes, without a version embedded in the subproject name, e.g. `SL-Micro` for
+    `SL-Micro-6.1`. The previous names stay when the listing is unreadable.
+    """
+    configured = [product_repo] if isinstance(product_repo, str) else list(product_repo or [])
+    own = get_product_name(repo.version) if get_channel_type(repo.product) == ChannelType.SLFO else ""
+    if not own or own in configured:
+        return configured or [own]
+    if not (published := published_products(f"{repo.product}:{repo.version}", repo.arch)):
+        return configured or [own]
+    if applicable := [product for product in configured if product in published]:
+        return applicable
+    if own in published:
+        return [own]
+    if prefix := max((product for product in published if own.startswith(f"{product}-")), key=len, default=""):
+        log.debug("Channel %s publishes product %s, not %s", repo.version, prefix, own)
+        return [prefix]
+    log.debug("Channel %s publishes %s instead of the configured %s", repo.version, sorted(published), configured)
+    return [own]
+
+
 def compute_repo_url_for_job_setting(
     base: str,
     repo: Repos,
@@ -213,11 +259,10 @@ def compute_repo_url_for_job_setting(
     product_version: str | None,
 ) -> str:
     """Construct repository URLs for openQA job settings."""
-    product_names = get_product_name(repo.version) if product_repo is None else product_repo
     p_ver = product_version or repo.product_version
-    product_list = product_names if isinstance(product_names, list) else [product_names]
     repo_with_opts = repo._replace(product_version=p_ver)
-    return ",".join(repo_with_opts.compute_url(base, p, path="", project="SLFO") for p in product_list)
+    product_names = product_names_for_channel(repo, product_repo)
+    return ",".join(repo_with_opts.compute_url(base, p, path="", project="SLFO") for p in product_names)
 
 
 def _fetch_all_prs(repo: str, token: dict[str, str]) -> list[PullRequest]:
@@ -246,7 +291,7 @@ def _get_single_pr(token: dict[str, str], project: str, number: int) -> list[Pul
         if pr := PullRequest.from_json(cast("dict[str, Any]", get_json(f"repos/{project}/pulls/{number}", token))):
             return [pr]
     except (requests.exceptions.RequestException, json.JSONDecodeError) as ex:
-        log.error("PR git:%s ignored: %s", number, ex, exc_info=True)  # ruff: ignore[logging-exc-info]
+        log.error("PR %s ignored: %s", SubmissionKey.gitea(project, number), ex, exc_info=True)  # ruff: ignore[logging-exc-info]
     return []
 
 
@@ -370,24 +415,27 @@ def add_reviews(submission: dict[str, Any], reviews: list[Any]) -> int:
     return len(qam_states)
 
 
-def _extract_version(name: str, prefix: str) -> str:
-    """Extract version number from a package name string."""
-    remainder = name.removeprefix(prefix)
-    return next((part for part in remainder.split("-") if VERSION_EXTRACT_REGEX.search(part)), "")
+def _extract_version(name: str) -> str:
+    """Extract the first version token from a repo directory name, including one embedded in the product name."""
+    return next((part for part in name.rstrip("/").split("-") if VERSION_TOKEN_REGEX.fullmatch(part)), "")
 
 
 @lru_cache(maxsize=512)
 def get_product_version_from_repo_listing(project: str, product_name: str, repository: str) -> str:
     """Determine the product version by inspecting an OBS repository listing."""
     project_path = project.replace(":", ":/")
-    url = f"{config.settings.obs_download_url}/{project_path}/{repository}/repo"
+    url = f"{config.settings.obs_download_url}/{project_path}/{repository}/repo/"
     start = f"{product_name}-"
     try:
         r = retried_requests.get(url, params={"jsontable": 1})
         r.raise_for_status()
         data = r.json()["data"]
     except requests.exceptions.HTTPError as e:
-        log.warning("Repo ignored: Could not query repository '%s' (%s->%s): %s", repository, product_name, project, e)
+        message = f"Repo ignored: Could not query repository '{repository}' ({product_name}->{project}): {e}"
+        if e.response is not None and e.response.status_code == HTTPStatus.NOT_FOUND:
+            log.info(message)
+        else:
+            log.warning(message)
         return ""
     # Catching both because requests' JSONDecodeError might not inherit from json's
     except (json.JSONDecodeError, requests.exceptions.JSONDecodeError) as e:
@@ -396,29 +444,21 @@ def get_product_version_from_repo_listing(project: str, product_name: str, repos
     except requests.exceptions.RequestException as e:
         log.warning("Product version unresolved: Could not read from '%s': %s", url, e)
         return ""
-    versions = (_extract_version(entry["name"], start) for entry in data if entry["name"].startswith(start))
-    return next((v for v in versions if len(v) > 0), "")
+    versions = (_extract_version(entry["name"]) for entry in data if entry["name"].startswith(start))
+    return next(filter(None, versions), "")
 
 
 def _get_product_version(res: etree._Element, project: str, product_name: str) -> str:
     """Extract product version from scmsync element or repository listing."""
     # read product version from scmsync element if possible, e.g. 15.99
-    product_version = ""
-    for e in res.findall("scmsync"):
-        _, pv = get_product_name_and_version_from_scmsync(e.text)
-        if pv:
-            product_version = pv
-            break
+    scmsync_versions = (get_product_name_and_version_from_scmsync(e.text)[1] for e in res.findall("scmsync") if e.text)
+    if product_version := next(filter(None, scmsync_versions), ""):
+        return product_version
 
     # read product version from directory listing if the project is for a concrete product
-    if (
-        len(product_name) != 0
-        and len(product_version) == 0
-        and ("all" in config.settings.obs_products_set or product_name in config.settings.obs_products_set)
-    ):
-        product_version = get_product_version_from_repo_listing(project, product_name, res.get("repository"))
-
-    return product_version
+    if product_name and config.settings.is_obs_product_enabled(product_name):
+        return get_product_version_from_repo_listing(project, product_name, res.get("repository"))
+    return ""
 
 
 def add_channel_for_build_result(
@@ -436,9 +476,9 @@ def add_channel_for_build_result(
     product_version = _get_product_version(res, project, product_name)
 
     # append product version to channel if known; otherwise skip channel if this is for a concrete product
-    if len(product_version) > 0:
+    if product_version:
         channel = f"{channel}#{product_version}"
-    elif len(product_name) > 0:
+    elif product_name:
         log.debug("Channel skipped: Product version for build result %s:%s could not be determined", project, arch)
         return channel
 
@@ -454,8 +494,8 @@ def _update_scminfo(submission: dict[str, Any], res: etree._Element, project: st
         if found:
             existing = submission.get(scm_key)
             if existing and found != existing:
-                msg = "PR git:%s: Inconsistent SCM info for project %s: found '%s' vs '%s'"
-                log.warning(msg, submission["number"], project, found, existing)
+                msg = "PR %s: Inconsistent SCM info for project %s: found '%s' vs '%s'"
+                log.warning(msg, SubmissionKey.from_submission_dict(submission), project, found, existing)
                 continue
             submission[scm_key] = found
 
@@ -480,7 +520,7 @@ def add_build_result(
 
     channel = add_channel_for_build_result(project, res.get("arch"), product, res, results.projects)
 
-    if "all" not in config.settings.obs_products_set and product not in config.settings.obs_products_set:
+    if not config.settings.is_obs_product_enabled(product):
         return
 
     if res.get("state") != "published":
@@ -496,33 +536,88 @@ def get_multibuild_data(obs_project: str) -> str:
     return cast("str", r.get_multibuild_data())
 
 
-def determine_relevant_archs_from_multibuild_info(obs_project: str, *, dry: bool) -> set[str] | None:
-    """Determine which architectures are relevant for a product based on multibuild data."""
-    # retrieve the _multibuild info like `osc cat SUSE:SLFO:1.1.99:PullRequest:124:SLES 000productcompose _multibuild`
-    product_name = get_product_name(obs_project)
-    if not product_name:
+def _supported_packages(packages_per_arch: dict[str, frozenset[str]]) -> set[str]:
+    """Return every package the productcompose lists for at least one architecture."""
+    return set().union(*packages_per_arch.values())
+
+
+def _filter_archs_by_packages(
+    relevant_archs: set[str],
+    packages: list[str],
+    packages_per_arch: dict[str, frozenset[str]],
+    known_pkgs: set[str],
+    obs_project: str,
+) -> set[str]:
+    relevant_packages = frozenset(packages) & known_pkgs
+    supported = {arch for arch in relevant_archs if relevant_packages <= packages_per_arch.get(arch, frozenset())}
+    if not supported:
+        log.warning(
+            "No arch for %s supports all PR packages %s, keeping %s unfiltered",
+            obs_project,
+            sorted(relevant_packages),
+            sorted(relevant_archs),
+        )
+        return relevant_archs
+    if dropped := relevant_archs - supported:
+        log.info(
+            "Skipping archs %s for %s: packages %s are listed for other architectures",
+            sorted(dropped),
+            obs_project,
+            sorted(relevant_packages),
+        )
+    return supported
+
+
+def _load_multibuild_data(obs_project: str, *, fake_data: bool) -> str | None:
+    if not safe_fake_project(obs_project, fake_data=fake_data):
         return None
-    product_prefix = product_name.replace("SL-", "sle_").replace(":", "_").lower() + "_"
-    prefix_len = len(product_prefix)
-    if dry:
-        multibuild_data = read_utf8("_multibuild-124-" + obs_project + ".xml")
-    else:
-        try:
-            multibuild_data = get_multibuild_data(obs_project)
-        except (urllib.error.HTTPError, urllib.error.URLError) as e:
-            log.warning("Could not determine relevant architectures for %s: %s", obs_project, e)
-            return None
+    try:
+        return read_utf8(f"_multibuild-124-{obs_project}.xml") if fake_data else get_multibuild_data(obs_project)
+    except OSError as e:
+        log.warning("Could not determine relevant architectures for %s: %s", obs_project, e)
+        return None
 
-    # determine from the flavors we got what architectures are actually expected to be present
 
-    # note: The build info will contain result elements for archs like `local` and `ppc64le` that and the published
-    # flag set even though no repos for those products are actually present. Considering these would lead to problems
-    # later on (e.g. when computing the repohash) so it makes sense to reduce the archs we are considering to actually
-    # relevant ones.
+def determine_relevant_archs(
+    obs_project: str,
+    *,
+    packages: list[str] | None = None,
+    fake_data: bool,
+) -> set[str] | None:
+    """Determine the relevant architectures of an OBS project from its multibuild flavors and productcompose.
+
+    The `_multibuild` file of `000productcompose` is read and every architecture from `ARCHS` that
+    a flavor name ends with is considered relevant.
+
+    Build results may list archs (e.g. `local` or `ppc64le`) as published even though no repos exist
+    for them. Considering those would cause problems later on (e.g. when computing the repohash), so
+    only the archs found in the flavors are kept.
+
+    When `packages` are given, an architecture is dropped if the productcompose lists one of them for
+    another architecture only. When no remaining architecture supports every package, e.g. because a
+    PR touches packages of different architectures, all architectures are kept instead of none.
+
+    Packages that the productcompose does not list under any architecture, e.g. source packages like
+    `kernel-livepatch-SLE16_Update_0` that only exist as built binaries, are checked against the build
+    results of the parent PR project instead: an architecture is dropped when the parent excludes all
+    of them there. Without productcompose data every package is checked there.
+
+    Returns:
+        The set of relevant architectures, or None if the multibuild data could not be retrieved.
+
+    """
+    if (multibuild_data := _load_multibuild_data(obs_project, fake_data=fake_data)) is None:
+        return None
     flavors = MultibuildFlavorResolver.parse_multibuild_data(multibuild_data)
-    relevant_archs = {
-        flavor[prefix_len:] for flavor in flavors if flavor.startswith(product_prefix) and flavor[prefix_len:] in ARCHS
-    }
+    relevant_archs = {arch for flavor in flavors for arch in ARCHS if flavor.endswith(arch)}
+    unknown_packages = packages or []
+    if packages and (packages_per_arch := get_productcompose_packages_per_arch(obs_project, fake_data=fake_data)):
+        known_packages = _supported_packages(packages_per_arch)
+        relevant_archs = _filter_archs_by_packages(
+            relevant_archs, packages, packages_per_arch, known_packages, obs_project
+        )
+        unknown_packages = [pkg for pkg in packages if pkg not in known_packages]
+    relevant_archs = filter_archs_by_parent_results(relevant_archs, unknown_packages, obs_project, fake_data=fake_data)
     log.debug("Relevant archs for %s: %s", obs_project, sorted(relevant_archs))
     return relevant_archs
 
@@ -531,20 +626,20 @@ def is_build_result_relevant(res: etree._Element, relevant_archs: set[str] | Non
     """Check if a build result is relevant for the current product and architecture."""
     if config.settings.obs_repo_type and res.get("repository") != config.settings.obs_repo_type:
         log.debug(
-            "Build result %s:%s ignored (obs_repo_type='%s')",
+            "Build result %s ignored. Expected obs_repo_type='%s' does not match with actual '%s' from repo",
             res.get("project"),
-            res.get("repository"),
             config.settings.obs_repo_type,
+            res.get("repository"),
         )
         return False
     arch = res.get("arch")
     return arch == "local" or relevant_archs is None or arch in relevant_archs
 
 
-def _get_project_results(obs_project: str, *, dry: bool, results: BuildResults) -> list[etree._Element]:
+def _get_project_results(obs_project: str, *, fake_data: bool, results: BuildResults) -> list[etree._Element]:
     """Fetch build results for an OBS project."""
     build_info_url = osc.core.makeurl(config.settings.obs_url, ["build", obs_project, "_result"])
-    if dry:
+    if fake_data:
         return read_xml("build-results-124-" + obs_project).getroot().findall("result")
     try:
         return osc.util.xml.xml_parse(http_GET(build_info_url)).getroot().findall("result")
@@ -558,7 +653,7 @@ def _process_obs_url(
     url: str,
     submission: dict[str, Any],
     *,
-    dry: bool,
+    fake_data: bool,
     results: BuildResults,
 ) -> None:
     """Process an OBS URL and update submission build results."""
@@ -566,28 +661,30 @@ def _process_obs_url(
         return
     obs_project = project_match.group(1)
     log.debug("Checking OBS project %s", obs_project)
-    relevant_archs = determine_relevant_archs_from_multibuild_info(obs_project, dry=dry)
+    relevant_archs = determine_relevant_archs(obs_project, packages=submission["packages"], fake_data=fake_data)
 
-    for res in _get_project_results(obs_project, dry=dry, results=results):
+    for res in _get_project_results(obs_project, fake_data=fake_data, results=results):
         if is_build_result_relevant(res, relevant_archs):
             add_build_result(submission, res, results)
 
 
-def add_build_results(submission: dict[str, Any], obs_urls: list[str], *, dry: bool) -> None:
+def add_build_results(submission: dict[str, Any], obs_urls: list[str], *, fake_data: bool) -> None:
     """Aggregate build results from multiple OBS URLs into a submission."""
     results = BuildResults()
 
     for url in obs_urls:
-        _process_obs_url(url, submission, dry=dry, results=results)
+        _process_obs_url(url, submission, fake_data=fake_data, results=results)
 
     if results.unpublished:
         log.info(
-            "PR git:%i: Some repos not published yet: %s",
-            submission["number"],
+            "PR %s: Some repos not published yet: %s",
+            SubmissionKey.from_submission_dict(submission),
             ", ".join(results.unpublished),
         )
     if results.failed:
-        log.info("PR git:%i: Some packages failed: %s", submission["number"], ", ".join(results.failed))
+        log.info(
+            "PR %s: Some packages failed: %s", SubmissionKey.from_submission_dict(submission), ", ".join(results.failed)
+        )
 
     submission.update({
         "failed_or_unpublished_packages": sorted(results.failed | results.unpublished | results.unavailable),
@@ -597,7 +694,7 @@ def add_build_results(submission: dict[str, Any], obs_urls: list[str], *, dry: b
     channels = submission.setdefault("channels", [])
     channels.extend(result for result in sorted(results.projects) if result not in channels)
 
-    if "scminfo" not in submission and (
+    if not submission.get("scminfo") and (
         len(config.settings.obs_products_set),
         "all" in config.settings.obs_products_set,
     ) == (1, False):
@@ -608,7 +705,7 @@ def add_comments_and_referenced_build_results(
     submission: dict[str, Any],
     comments: list[Any],
     *,
-    dry: bool,
+    fake_data: bool,
 ) -> None:
     """Find and process build result URLs from bot comments on a PR."""
     bot_comments = [
@@ -620,11 +717,11 @@ def add_comments_and_referenced_build_results(
     obs_urls = {url for comment in bot_comments for url in URL_FINDALL_REGEX.findall(comment["body"])}
 
     if obs_urls:
-        add_build_results(submission, sorted(obs_urls), dry=dry)
+        add_build_results(submission, sorted(obs_urls), fake_data=fake_data)
     else:
         log.warning(
-            "PR git:%s: No OBS URLs found in comments from %s",
-            submission["number"],
+            "PR %s: No OBS URLs found in comments from %s",
+            SubmissionKey.from_submission_dict(submission),
             config.settings.git_obs_staging_bot_user,
         )
 
@@ -634,10 +731,10 @@ def add_packages_from_patchinfo(
     token: dict[str, str],
     patch_info_url: str,
     *,
-    dry: bool,
+    fake_data: bool,
 ) -> None:
     """Extract package names from a _patchinfo file URL."""
-    if dry:
+    if fake_data:
         patch_info = read_xml("patch-info")
     else:
         try:
@@ -652,32 +749,35 @@ def add_packages_from_patchinfo(
     submission["packages"].extend(res.text for res in patch_info.findall("package"))
 
 
-def add_packages_from_files(submission: dict[str, Any], token: dict[str, str], files: list[Any], *, dry: bool) -> None:
+def add_packages_from_files(
+    submission: dict[str, Any], token: dict[str, str], files: list[Any], *, fake_data: bool
+) -> None:
     """Extract packages from all relevant files in a PR."""
     for file_info in files:
         file_name = file_info.get("filename", "").split("/")[-1]
         raw_url = file_info.get("raw_url")
         if file_name == "_patchinfo" and raw_url is not None:
-            add_packages_from_patchinfo(submission, token, raw_url, dry=dry)
+            add_packages_from_patchinfo(submission, token, raw_url, fake_data=fake_data)
 
 
 def is_build_acceptable_and_log_if_not(submission: dict[str, Any], number: int) -> bool:
     """Check if all packages in a submission have been built and published successfully."""
+    key = SubmissionKey.gitea(submission["project"], number)
     failed_or_unpublished_packages = len(submission["failed_or_unpublished_packages"])
     if failed_or_unpublished_packages > 0:
-        log.info("Skipping PR git:%i: Not all packages succeeded or published", number)
+        log.info("Skipping PR %s: Not all packages succeeded or published", key)
         return False
     if len(submission["successful_packages"]) < 1:
-        info = "Skipping PR git:%i: No packages have been built/published (there are %i failed/unpublished packages)"
-        log.info(info, number, failed_or_unpublished_packages)
+        info = "Skipping PR %s: No packages have been built/published (there are %i failed/unpublished packages)"
+        log.info(info, key, failed_or_unpublished_packages)
         return False
     return True
 
 
 def _fetch_details(
-    project: str, number: int, token: dict[str, str], *, dry: bool
+    project: str, number: int, token: dict[str, str], *, fake_data: bool
 ) -> tuple[list[Any], list[Any], list[Any]]:
-    if dry:
+    if fake_data:
         if number == 124:  # ruff: ignore[magic-value-comparison]
             return (
                 read_json_file_list("reviews-124"),
@@ -712,6 +812,7 @@ def _init_submission_dict(pr: PullRequest) -> dict[str, Any]:
         "channels": [],
         "url": pr.url,
         "type": "git",
+        "scminfo": pr.commit_sha if pr.commit_sha and pr.commit_sha != "unknown" else "",
     }
 
 
@@ -724,8 +825,8 @@ def _validate_submission(
     """Validate if the submission has channels, acceptable builds, and packages."""
     if not submission["channels"]:
         log.info(
-            "PR git:%s skipped: No channels found (check OBS_REPO_TYPE, currently '%s')",
-            number,
+            "PR %s skipped: No channels found (check OBS_REPO_TYPE, currently '%s')",
+            SubmissionKey.gitea(submission["project"], number),
             config.settings.obs_repo_type,
         )
         return False
@@ -738,24 +839,28 @@ def _build_submission_record(
     *,
     only_successful_builds: bool,
     only_requested_prs: bool,
-    dry: bool,
+    fake_data: bool,
 ) -> dict[str, Any] | None:
+    if pr.is_qe_excluded:
+        log.info("PR %s skipped: Labeled %s", pr.key, NO_QE_LABEL)
+        return None
+
     submission = _init_submission_dict(pr)
-    reviews, comments, files = _fetch_details(pr.project, pr.number, token, dry=dry)
+    reviews, comments, files = _fetch_details(pr.project, pr.number, token, fake_data=fake_data)
 
     if add_reviews(submission, reviews) < 1 and only_requested_prs:
-        log.info("PR git:%s skipped: No reviews by %s", pr.number, config.settings.obs_group)
+        log.info("PR %s skipped: No reviews by %s", pr.key, config.settings.obs_group)
         return None
 
-    add_comments_and_referenced_build_results(submission, comments, dry=dry)
-
-    if not _validate_submission(submission, pr.number, only_successful_builds=only_successful_builds):
-        return None
-
-    add_packages_from_files(submission, token, files, dry=dry)
+    add_packages_from_files(submission, token, files, fake_data=fake_data)
 
     if not submission["packages"]:
-        log.info("PR git:%s skipped: No packages found", pr.number)
+        log.info("PR %s skipped: No packages found", pr.key)
+        return None
+
+    add_comments_and_referenced_build_results(submission, comments, fake_data=fake_data)
+
+    if not _validate_submission(submission, pr.number, only_successful_builds=only_successful_builds):
         return None
 
     submission["priority"], submission["emu"] = get_gitea_update_data(pr.project, pr.number)
@@ -800,16 +905,20 @@ def make_submission_from_gitea_pr(
     *,
     only_successful_builds: bool,
     only_requested_prs: bool,
-    dry: bool,
+    fake_data: bool,
 ) -> dict[str, Any] | None:
     """Create a dashboard-compatible submission record from a Gitea PR."""
-    log.debug("Fetching info for PR git:%s from Gitea", pr.number)
+    log.debug("Fetching info for PR %s from Gitea", pr.key)
     try:
         return _build_submission_record(
-            pr, token, only_successful_builds=only_successful_builds, only_requested_prs=only_requested_prs, dry=dry
+            pr,
+            token,
+            only_successful_builds=only_successful_builds,
+            only_requested_prs=only_requested_prs,
+            fake_data=fake_data,
         )
     except Exception:
-        log.exception("Gitea API error: Unable to process PR git:%s", pr.number)
+        log.exception("Gitea API error: Unable to process PR %s", pr.key)
         return None
 
 
@@ -819,7 +928,7 @@ def get_submissions_from_open_prs(
     *,
     only_successful_builds: bool,
     only_requested_prs: bool,
-    dry: bool,
+    fake_data: bool,
 ) -> list[dict[str, Any]]:
     """Convert a list of open Gitea PRs into dashboard submissions."""
     submissions = []
@@ -835,7 +944,7 @@ def get_submissions_from_open_prs(
                 token,
                 only_successful_builds=only_successful_builds,
                 only_requested_prs=only_requested_prs,
-                dry=dry,
+                fake_data=fake_data,
             )
             for pr in open_prs
         ]

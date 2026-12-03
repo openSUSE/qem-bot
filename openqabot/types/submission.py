@@ -83,7 +83,8 @@ class Submission:
         self.id: int = submission["number"]
         self.rrid: str | None = f"{self.project}:{self.rr}" if self.rr else None
         self.staging: bool = not submission["inReview"]
-        self.ongoing: bool = submission["isActive"] and submission["inReviewQAM"] and not submission["approved"]
+        self.is_active: bool = submission["isActive"]
+        self.ongoing: bool = self.is_active and submission["inReviewQAM"] and not submission["approved"]
         self.embargoed: bool = submission["embargoed"]
         self.priority: int | None = submission.get("priority")
         self.type: str = submission.get("type") or config.settings.default_submission_type
@@ -144,7 +145,7 @@ class Submission:
                 if len(val) > EXPECTED_PART_LENGTH_WITH_ARCH:
                     obs_project = ":".join(val[2:-1])
                     product = gitea.get_product_name(obs_project)
-                    if "all" in config.settings.obs_products_set or product in config.settings.obs_products_set:
+                    if config.settings.is_obs_product_enabled(product):
                         slfo.append(Repos(":".join(val[0:2]), obs_project, *(val[-1].split("#"))))
                     else:
                         skipped.add(product)

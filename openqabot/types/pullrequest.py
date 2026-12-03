@@ -7,7 +7,12 @@ from dataclasses import dataclass, field
 from logging import getLogger
 from typing import Any, Protocol, Self
 
+from openqabot.types.submission_key import SubmissionKey
+
 log = getLogger("bot.loader.pullrequest")
+
+# PRs carrying this label are excluded from QE testing in openQA
+NO_QE_LABEL = "NO_QE"
 
 
 class CommentableProtocol(Protocol):
@@ -15,7 +20,7 @@ class CommentableProtocol(Protocol):
 
     @property
     def id(self) -> int:
-        """The identifier of the pull request."""
+        """Identifier of the commentable entity."""
         ...
 
     @property
@@ -30,6 +35,20 @@ class CommentableProtocol(Protocol):
 
     def format_link(self, label: str, url: str, image_url: str | None = None) -> str:
         """Format a link with an optional image badge."""
+        ...
+
+
+class GiteaCommentable(CommentableProtocol, Protocol):
+    """A commentable entity that lives in a Gitea repository.
+
+    Exposes the repository path so callers do not have to re-derive it from
+    the entity's URL. Both ``Submission`` (``type == "git"``) and
+    ``PullRequest`` satisfy this protocol.
+    """
+
+    @property
+    def project(self) -> str:
+        """Gitea repository path (``owner/repo``), i.e. ``base.repo.full_name``."""
         ...
 
 
@@ -76,6 +95,11 @@ class PullRequest:
         return self.number
 
     @property
+    def key(self) -> SubmissionKey:
+        """Dashboard incident key of this pull request."""
+        return SubmissionKey.gitea(self.project, self.number)
+
+    @property
     def is_gitea(self) -> bool:
         """Check if representing a Gitea pull request."""
         return True
@@ -98,6 +122,11 @@ class PullRequest:
         """Check if pull request has ALL labels provided in the input list."""
         return self.labels.issuperset(required_labels)
 
+    @property
+    def is_qe_excluded(self) -> bool:
+        """Check if the pull request is labeled to be excluded from QE testing."""
+        return NO_QE_LABEL in self.labels
+
     def is_active(self) -> bool:
         """Check if the pull request is in an active state."""
         return self.state == "open"
@@ -115,10 +144,11 @@ class PullRequest:
                 url=pr_json.get("html_url", pr_json.get("url", "")),
                 commit_sha=pr_json.get("head", {}).get("sha", "unknown"),
             )
-            log.debug("PR git:%i: %s", instance.number, instance)
+            log.debug("PR %s: %s", instance.key, instance)
         except KeyError:
             pr_id = pr_json.get("number", "?")
-            log.exception("PR git:%s ignored: Could not read PR metadata", pr_id)
+            project = ((pr_json.get("base") or {}).get("repo") or {}).get("full_name", "?")
+            log.exception("PR git:%s:%s ignored: Could not read PR metadata", project, pr_id)
             return None
         else:
             return instance

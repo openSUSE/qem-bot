@@ -25,17 +25,19 @@ def test_make_submission_from_gitea_pr_dry(mocker: MockerFixture) -> None:
     assert pr is not None
     mocker.patch("openqabot.loader.gitea.read_json_file", return_value=[])
 
-    def mock_add_comments(incident: dict, _comments: list, *, dry: bool) -> None:
+    def mock_add_comments(incident: dict, _comments: list, *, fake_data: bool) -> None:
         incident["channels"] = [1]
 
     mocker.patch("openqabot.loader.gitea.add_comments_and_referenced_build_results", side_effect=mock_add_comments)
 
-    def mock_add_packages(incident: dict, _token: dict, _files: list, *, dry: bool) -> None:
+    def mock_add_packages(incident: dict, _token: dict, _files: list, *, fake_data: bool) -> None:
         incident["packages"] = ["pkg"]
 
     mocker.patch("openqabot.loader.gitea.add_packages_from_files", side_effect=mock_add_packages)
 
-    res = gitea.make_submission_from_gitea_pr(pr, {}, only_successful_builds=False, only_requested_prs=False, dry=True)
+    res = gitea.make_submission_from_gitea_pr(
+        pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=True
+    )
     assert res is not None
 
 
@@ -51,28 +53,40 @@ def test_make_submission_from_gitea_pr_skips(mocker: MockerFixture, caplog: pyte
     assert pr is not None
     mocker.patch("openqabot.loader.gitea.iter_gitea_items", return_value=[])
 
+    def mock_add_packages(pkgs: list[str]) -> Any:
+        return lambda submission, *_, **__: submission.update(packages=pkgs)
+
+    mocker.patch("openqabot.loader.gitea.add_packages_from_files", side_effect=mock_add_packages(["some-package"]))
+
     # Skip due to no channels
-    res = gitea.make_submission_from_gitea_pr(pr, {}, only_successful_builds=False, only_requested_prs=False, dry=False)
+    res = gitea.make_submission_from_gitea_pr(
+        pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=False
+    )
     assert res is None
-    assert "PR git:123 skipped: No channels found" in caplog.text
+    assert "PR git:owner/repo:123 skipped: No channels found" in caplog.text
 
     # Skip due to build not acceptable
     caplog.clear()
     mocker.patch("openqabot.loader.gitea.is_build_acceptable_and_log_if_not", return_value=False)
 
-    def mock_add_comments(incident: dict, _comments: list, *, dry: bool) -> None:
+    def mock_add_comments(incident: dict, _comments: list, *, fake_data: bool) -> None:
         incident["channels"] = [1]
 
     mocker.patch("openqabot.loader.gitea.add_comments_and_referenced_build_results", side_effect=mock_add_comments)
-    res = gitea.make_submission_from_gitea_pr(pr, {}, only_successful_builds=True, only_requested_prs=False, dry=False)
+    res = gitea.make_submission_from_gitea_pr(
+        pr, {}, only_successful_builds=True, only_requested_prs=False, fake_data=False
+    )
     assert res is None
 
     # Skip due to no packages
     caplog.clear()
     mocker.patch("openqabot.loader.gitea.is_build_acceptable_and_log_if_not", return_value=True)
-    res = gitea.make_submission_from_gitea_pr(pr, {}, only_successful_builds=False, only_requested_prs=False, dry=False)
+    mocker.patch("openqabot.loader.gitea.add_packages_from_files", side_effect=mock_add_packages([]))
+    res = gitea.make_submission_from_gitea_pr(
+        pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=False
+    )
     assert res is None
-    assert "PR git:123 skipped: No packages found" in caplog.text
+    assert "PR git:owner/repo:123 skipped: No packages found" in caplog.text
 
 
 def test_make_submission_from_gitea_pr_dry_other_number_passes(mocker: MockerFixture) -> None:
@@ -97,7 +111,9 @@ def test_make_submission_from_gitea_pr_dry_other_number_passes(mocker: MockerFix
 
     mocker.patch("openqabot.loader.gitea.add_packages_from_files", side_effect=mock_add_pkg)
 
-    res = gitea.make_submission_from_gitea_pr(pr, {}, only_successful_builds=False, only_requested_prs=False, dry=True)
+    res = gitea.make_submission_from_gitea_pr(
+        pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=True
+    )
     assert res is not None
     assert res["number"] == 999
 
@@ -114,9 +130,31 @@ def test_make_submission_from_gitea_pr_no_reviews(mocker: MockerFixture, caplog:
     assert pr is not None
     mocker.patch("openqabot.loader.gitea.iter_gitea_items", return_value=[])
     mocker.patch("openqabot.loader.gitea.add_reviews", return_value=0)
-    res = gitea.make_submission_from_gitea_pr(pr, {}, only_successful_builds=False, only_requested_prs=True, dry=False)
+    res = gitea.make_submission_from_gitea_pr(
+        pr, {}, only_successful_builds=False, only_requested_prs=True, fake_data=False
+    )
     assert res is None
-    assert "PR git:123 skipped: No reviews by" in caplog.text
+    assert "PR git:owner/repo:123 skipped: No reviews by" in caplog.text
+
+
+def test_make_submission_from_gitea_pr_no_qe_label(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="bot.loader.gitea")
+    pr_dict = {
+        "number": 123,
+        "state": "open",
+        "url": "url",
+        "labels": [{"name": "NO_QE"}],
+        "base": {"repo": {"full_name": "owner/repo", "name": "repo"}},
+    }
+    pr = PullRequest.from_json(pr_dict)
+    assert pr is not None
+    mock_fetch = mocker.patch("openqabot.loader.gitea._fetch_details")
+    res = gitea.make_submission_from_gitea_pr(
+        pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=False
+    )
+    assert res is None
+    mock_fetch.assert_not_called()
+    assert "PR git:owner/repo:123 skipped: Labeled NO_QE" in caplog.text
 
 
 def test_is_review_requested_by_explicit_users() -> None:
@@ -170,14 +208,14 @@ def test_add_reviews_stale_reapproval(
 
 
 def test_update_scminfo_coverage(caplog: pytest.LogCaptureFixture) -> None:
-    submission = {"number": 123}
+    submission = {"number": 123, "project": "owner/repo"}
     res = etree.fromstring("<root><scminfo></scminfo><scminfo>new</scminfo><scminfo>other</scminfo></root>")
     gitea._update_scminfo(submission, res, "project", "")  # ruff: ignore[private-member-access]
     assert submission["scminfo"] == "new"
     assert "Inconsistent SCM info" in caplog.text
 
     caplog.clear()
-    submission = {"number": 123, "scminfo_prod": "old"}
+    submission = {"number": 123, "project": "owner/repo", "scminfo_prod": "old"}
     res = etree.fromstring("<root><scminfo>new</scminfo></root>")
     gitea._update_scminfo(submission, res, "project", "prod")  # ruff: ignore[private-member-access]
     assert submission["scminfo_prod"] == "old"
@@ -197,16 +235,11 @@ def test_make_submission_from_gitea_pr_no_packages(mocker: MockerFixture, caplog
     # Mocking _fetch_details to return empty lists for reviews, comments, and files
     mocker.patch("openqabot.loader.gitea._fetch_details", return_value=([], [], []))
 
-    # Ensure it skips due to no packages
-    def mock_add_chan(inc: dict, *_: Any, **__: Any) -> None:
-        inc["channels"].append("chan")
-
-    mocker.patch("openqabot.loader.gitea.add_comments_and_referenced_build_results", side_effect=mock_add_chan)
-    # mock add_packages_from_files to do nothing (default)
-
-    res = gitea.make_submission_from_gitea_pr(pr, {}, only_successful_builds=False, only_requested_prs=False, dry=False)
+    res = gitea.make_submission_from_gitea_pr(
+        pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=False
+    )
     assert res is None
-    assert "PR git:123 skipped: No packages found" in caplog.text
+    assert "PR git:owner/repo:123 skipped: No packages found" in caplog.text
 
 
 def test_make_submission_from_gitea_pr_exception(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
@@ -222,6 +255,30 @@ def test_make_submission_from_gitea_pr_exception(mocker: MockerFixture, caplog: 
     assert pr is not None
     mocker.patch("openqabot.loader.gitea._fetch_details", side_effect=Exception("API failure"))
 
-    res = gitea.make_submission_from_gitea_pr(pr, {}, only_successful_builds=False, only_requested_prs=False, dry=False)
+    res = gitea.make_submission_from_gitea_pr(
+        pr, {}, only_successful_builds=False, only_requested_prs=False, fake_data=False
+    )
     assert res is None
-    assert "Gitea API error: Unable to process PR git:123" in caplog.text
+    assert "Gitea API error: Unable to process PR git:owner/repo:123" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("sha", "expected_scminfo", "_desc"),
+    [
+        ("abc1234", "abc1234", "populates scminfo with commit_sha"),
+        ("unknown", "", "uses empty string when commit_sha is unknown"),
+        ("", "", "uses empty string when commit_sha is empty"),
+    ],
+)
+def test_init_submission_dict_scminfo(sha: str, expected_scminfo: str, _desc: str) -> None:
+    pr = PullRequest(
+        number=123,
+        state="open",
+        project="owner/repo",
+        branch="main",
+        url="http://url",
+        commit_sha=sha,
+        raw_labels=[],
+    )
+    submission = gitea._init_submission_dict(pr)  # ruff: ignore[private-member-access]
+    assert submission["scminfo"] == expected_scminfo

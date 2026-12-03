@@ -27,9 +27,10 @@ from openqabot.pc_helper import apply_public_cloud_settings
 from .commenter import Commenter
 from .errors import AmbiguousApprovalStatusError, PostOpenQAError
 from .loader.buildinfo import load_build_info
-from .loader.incrementconfig import TEMPLATE_VARS, GroupKey, IncrementConfig
+from .loader.incrementconfig import GroupKey, IncrementConfig
+from .priority import increment_priority
 from .repodiff import Package, RepoDiff
-from .requests import find_request_on_obs
+from .requests import approve_obs_request, find_request_on_obs
 from .types.increment import ApprovalStatus, BuildIdentifier, BuildInfo
 from .types.pullrequest import OBSCommentable
 from .utils import merge_dicts, unique_dicts
@@ -207,15 +208,8 @@ class IncrementApprover:
 
     def approve_on_obs(self, reqid: str, msg: str, obs_url: str) -> None:
         """Change the review state of a request on OBS to accepted."""
-        if self.args.dry:
-            return
-        osc.core.change_review_state(
-            apiurl=obs_url,
-            reqid=reqid,
-            newstate="accepted",
-            by_group=config.settings.obs_group,
-            message=msg,
-        )
+        if not self.args.dry:
+            approve_obs_request(obs_url, reqid, msg)
 
     def handle_approval(self, approval_status: ApprovalStatus) -> int:
         """Process approval or disapproval based on job results."""
@@ -254,7 +248,7 @@ class IncrementApprover:
         build_info: BuildInfo,
     ) -> dict[str, str] | None:
         """Check if an additional build matches a package and return extra parameters."""
-        if (archs := additional_build.get("archs")) and package.arch not in archs:
+        if (archs := additional_build.get("archs")) and build_info.arch not in archs:
             return None
 
         if not (package_name_match := self._match_package_name_and_version(package, additional_build)):
@@ -331,8 +325,11 @@ class IncrementApprover:
                 continue
             suffix = b.get("build_suffix", "")
             regex = b.get("package_name_regex") or b.get("regex", "")
-            info_message = "Additional build '%s' (regex: '%s') matched 0 packages in the repository diff."
-            log.info(info_message, suffix, regex)
+            log.info(
+                "No additional jobs scheduled: additional build '%s' (regex: '%s') matched 0 packages in the repo diff",
+                suffix,
+                regex,
+            )
         return extra_builds
 
     @staticmethod
@@ -350,52 +347,22 @@ class IncrementApprover:
         names_of_changed_packages = {p.name for p in package_diff}
         return any(package in names_of_changed_packages for package in packages_to_find)
 
-    def get_package_diff_from_repo(
-        self, config_inc: IncrementConfig, repo_sub_path: str, build_info: BuildInfo | None = None
-    ) -> defaultdict[str, set[Package]]:
+    def get_package_diff_from_repo(self, build_url: str, ref_url: str) -> defaultdict[str, set[Package]]:
         """Compute package diff by comparing repositories."""
-        build_url = config_inc.build_project_url() + repo_sub_path
-
-        is_reference_repo = False
-        diff_url = config_inc.diff_project_url()
-        if build_info:
-            # Check for a specific reference repository override by product name first, falling back to flavor
-            ref_repo = config_inc.reference_repos.get(build_info.product) or config_inc.reference_repos.get(
-                build_info.flavor
-            )
-            if ref_repo:
-                is_reference_repo = True
-                diff_url = config_inc.to_url(ref_repo)
-
-            if is_reference_repo:
-                try:
-                    build_url = config_inc.render_build_url(build_url, build_info)
-                    diff_url = config_inc.render_diff_url(diff_url, build_info)
-                except KeyError:
-                    log.exception(
-                        "Invalid template variable in config for %s. Available: %s",
-                        config_inc.distri,
-                        ", ".join(TEMPLATE_VARS),
-                    )
-                    return defaultdict(set)
-
-        if not is_reference_repo and any(s in diff_url for s in ("-Debug", "-Source")):
-            log.debug("Skipping repo diffing for %s (contains -Debug or -Source)", diff_url)
-            return defaultdict(set)
-
-        diff_key = f"{build_url}:{diff_url}"
+        diff_key = f"{build_url}:{ref_url}"
         if diff_key in self.package_diff:
             return self.package_diff[diff_key]
 
-        log.debug("Computing repo diff to project %s", diff_url)
-        self.package_diff[diff_key] = RepoDiff(self.args).compute_diff(diff_url, build_url)[0]
+        log.debug("Computing repo diff between reference %s and build %s", ref_url, build_url)
+        self.package_diff[diff_key] = RepoDiff(self.args).compute_diff(
+            ref_url, build_url, repo_label_a="reference repository", repo_label_b="build repository"
+        )[0]
         return self.package_diff[diff_key]
 
     def make_scheduling_parameters(
         self, config_inc: IncrementConfig, build_info: BuildInfo, request_id: int
     ) -> ScheduleParams:
         """Prepare scheduling parameters for a build."""
-        repo_sub_path = "/product"
         base_params = {
             "DISTRI": build_info.distri,
             "VERSION": build_info.version,
@@ -403,24 +370,43 @@ class IncrementApprover:
             "ARCH": build_info.arch,
             "BUILD": f"PI-{build_info.build}",
             "PRODUCT": build_info.product,
-            "INCREMENT_REPO": config_inc.build_project_url(config.settings.download_base_url) + repo_sub_path,
             "SUBMISSION_ID": f"increment:{request_id}",
             **OBSOLETE_PARAMS,
         }
         IncrementApprover.populate_params_from_env(base_params, "CI_JOB_URL")
-        base_params.update(config_inc.settings)
+        param_url = config_inc.build_project_url(config.settings.download_base_url)
+        diff_base_url = config_inc.build_project_url()
+        repo_template = "/product/repo/{channel}-{version}-{arch}"
+        increment_repos = []
         extra_params = []
-        if config_inc.diff_project_suffix != "none":
-            package_diff = self.get_package_diff_from_repo(config_inc, repo_sub_path, build_info)
-            relevant_diff = package_diff[build_info.arch] | package_diff["noarch"]
-            # schedule base params if package filter is empty for matching
-            if IncrementApprover.match_packages(relevant_diff, config_inc.packages):
-                extra_params.append({})
-            # schedule additional builds based on changed packages
-            extra_params.extend(self.extra_builds_for_additional_builds(relevant_diff, config_inc, build_info))
-        else:
-            # schedule always just base params if not computing the package diff
+        relevant_diff = set()
+        has_reference_diff = False
+        for channel, refpath in config_inc.reference_repos.items():
+            channel_url = repo_template.format(channel=channel, version=build_info.version, arch=build_info.arch)
+            increment_repos.append(param_url + channel_url)
+
+            if refpath is None:
+                continue
+
+            has_reference_diff = True
+            channel_url = diff_base_url + channel_url
+            ref_url = config_inc.to_url(refpath) + f"/{build_info.arch}/product"
+            package_diff = self.get_package_diff_from_repo(channel_url, ref_url)
+            relevant_diff.update(*package_diff.values())
+        # schedule base params if package filter is empty for matching
+        if IncrementApprover.match_packages(relevant_diff, config_inc.packages):
             extra_params.append({})
+        # schedule additional builds based on changed packages
+        extra_params.extend(self.extra_builds_for_additional_builds(relevant_diff, config_inc, build_info))
+        if increment_repos:
+            base_params["INCREMENT_REPO"] = ",".join(increment_repos)
+        else:
+            base_params["INCREMENT_REPO"] = param_url + repo_template.format(
+                channel=build_info.product, version=build_info.version, arch=build_info.arch
+            )
+        if has_reference_diff:
+            base_params["_PRIORITY"] = increment_priority(build_info, relevant_diff)
+        base_params.update(config_inc.settings)
         return unique_dicts([merge_dicts(base_params, p) for p in extra_params])
 
     def schedule_openqa_jobs(self, build_info: BuildInfo, params: ScheduleParams) -> int:

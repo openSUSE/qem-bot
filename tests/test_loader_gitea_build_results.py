@@ -16,13 +16,13 @@ from openqabot.loader.gitea import BuildResults
 
 def test_add_build_result_inconsistent_scminfo(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.WARNING, logger="bot.loader.gitea")
-    incident = {"scminfo": "old", "number": 1}
+    incident = {"scminfo": "old", "number": 1, "project": "owner/repo"}
     res = mocker.Mock()
     res.get.return_value = "project"
     res.findall.return_value = [mocker.Mock(text="new")]
     mocker.patch("openqabot.loader.gitea.add_channel_for_build_result")
     gitea.add_build_result(incident, res, BuildResults())
-    assert "PR git:1: Inconsistent SCM info for project project: found 'new' vs 'old'" in caplog.text
+    assert "PR git:owner/repo:1: Inconsistent SCM info for project project: found 'new' vs 'old'" in caplog.text
 
 
 def test_is_build_result_relevant_repo_mismatch(mocker: MockerFixture) -> None:
@@ -32,16 +32,16 @@ def test_is_build_result_relevant_repo_mismatch(mocker: MockerFixture) -> None:
 
 
 def test_add_build_results_url_mismatch_just_passes() -> None:
-    gitea.add_build_results({}, ["http://nomatch.com"], dry=True)
+    gitea.add_build_results({}, ["http://nomatch.com"], fake_data=True)
 
 
 def test_add_build_results_http_error(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger="bot.loader.gitea")
-    mocker.patch("openqabot.loader.gitea.determine_relevant_archs_from_multibuild_info", return_value=None)
+    mocker.patch("openqabot.loader.gitea.determine_relevant_archs", return_value=None)
     err = urllib.error.HTTPError("url", 404, "msg", cast("Any", {}), None)
     mocker.patch("openqabot.loader.gitea.http_GET", side_effect=err)
-    incident = {"number": 123}
-    gitea.add_build_results(incident, ["http://obs/project/show/proj"], dry=False)
+    incident = {"number": 123, "packages": []}
+    gitea.add_build_results(incident, ["http://obs/project/show/proj"], fake_data=False)
     assert "Build results for project proj unreadable, skipping" in caplog.text
     assert "proj" in cast("list", incident["failed_or_unpublished_packages"])
 
@@ -79,7 +79,7 @@ def test_add_build_result_published(mocker: MockerFixture) -> None:
 
 def test_add_build_results_failed_packages(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger="bot.loader.gitea")
-    mocker.patch("openqabot.loader.gitea.determine_relevant_archs_from_multibuild_info", return_value=None)
+    mocker.patch("openqabot.loader.gitea.determine_relevant_archs", return_value=None)
     mocker.patch("openqabot.config.settings.obs_repo_type", None)
     mocker.patch("openqabot.loader.gitea.get_product_version_from_repo_listing", return_value="15.4")
     xml_data = """
@@ -92,9 +92,9 @@ def test_add_build_results_failed_packages(mocker: MockerFixture, caplog: pytest
     mocker.patch("openqabot.loader.gitea.http_GET", return_value=BytesIO(xml_data.encode()))
     mocker.patch("openqabot.loader.gitea.get_product_name", return_value="SLES")
     mocker.patch("openqabot.config.settings.obs_products", "SLES")
-    incident = {"number": 123}
-    gitea.add_build_results(incident, ["http://obs/project/show/proj"], dry=False)
-    assert "PR git:123: Some packages failed: pkg1" in caplog.text
+    incident = {"number": 123, "project": "owner/repo", "packages": []}
+    gitea.add_build_results(incident, ["http://obs/project/show/proj"], fake_data=False)
+    assert "PR git:owner/repo:123: Some packages failed: pkg1" in caplog.text
     assert "pkg1" in cast("list", incident["failed_or_unpublished_packages"])
 
 
@@ -105,26 +105,27 @@ def test_is_build_result_relevant_repo_match(mocker: MockerFixture) -> None:
 
 
 def test_add_build_results_dry_124(mocker: MockerFixture) -> None:
-    mocker.patch("openqabot.loader.gitea.determine_relevant_archs_from_multibuild_info", return_value=None)
+    mock_archs = mocker.patch("openqabot.loader.gitea.determine_relevant_archs", return_value=None)
     mock_read_xml = mocker.patch("openqabot.loader.gitea.read_xml")
     mock_read_xml.return_value.getroot.return_value.findall.return_value = []
-    incident = {"number": 124}
-    gitea.add_build_results(incident, ["http://obs/project/show/proj"], dry=True)
+    incident = {"number": 124, "packages": ["tree"]}
+    gitea.add_build_results(incident, ["http://obs/project/show/proj"], fake_data=True)
     mock_read_xml.assert_called_once_with("build-results-124-proj")
+    mock_archs.assert_called_once_with("proj", packages=["tree"], fake_data=True)
 
 
 def test_add_build_results_scminfo(mocker: MockerFixture) -> None:
-    mocker.patch("openqabot.loader.gitea.determine_relevant_archs_from_multibuild_info", return_value=None)
+    mocker.patch("openqabot.loader.gitea.determine_relevant_archs", return_value=None)
     mocker.patch("openqabot.config.settings.obs_products", "SLES")
     mock_read_xml = mocker.patch("openqabot.loader.gitea.read_xml")
     mock_read_xml.return_value.getroot.return_value.findall.return_value = []
-    incident = {"number": 124, "scminfo_SLES": "123"}
-    gitea.add_build_results(incident, ["http://obs/project/show/proj"], dry=True)
+    incident = {"number": 124, "scminfo_SLES": "123", "packages": []}
+    gitea.add_build_results(incident, ["http://obs/project/show/proj"], fake_data=True)
     assert incident["scminfo"] == "123"
 
 
 def test_add_build_results_duplicate_channels(mocker: MockerFixture) -> None:
-    mocker.patch("openqabot.loader.gitea.determine_relevant_archs_from_multibuild_info", return_value=None)
+    mocker.patch("openqabot.loader.gitea.determine_relevant_archs", return_value=None)
     mocker.patch("openqabot.loader.gitea.get_product_name", return_value="SLES")
 
     def mock_add_channel(_project: str, _arch: str, _product: str, _res: Any, projects: set[str]) -> str:
@@ -143,8 +144,8 @@ def test_add_build_results_duplicate_channels(mocker: MockerFixture) -> None:
     """
     mocker.patch("openqabot.loader.gitea.http_GET", return_value=BytesIO(xml_data.encode()))
 
-    submission = {"channels": ["chan"], "number": 123}
-    gitea.add_build_results(submission, ["http://obs/project/show/proj"], dry=False)
+    submission = {"channels": ["chan"], "number": 123, "packages": []}
+    gitea.add_build_results(submission, ["http://obs/project/show/proj"], fake_data=False)
     assert submission["channels"] == ["chan"]
 
 
@@ -169,7 +170,7 @@ def test_add_comments_multiple_bot_comments(mocker: MockerFixture) -> None:
     # We want to check if add_build_results is called with BOTH URLs.
     mock_add_build_results = mocker.patch("openqabot.loader.gitea.add_build_results")
 
-    gitea.add_comments_and_referenced_build_results(submission, comments, dry=True)
+    gitea.add_comments_and_referenced_build_results(submission, comments, fake_data=True)
 
     mock_add_build_results.assert_called_once()
     args, _ = mock_add_build_results.call_args
@@ -202,16 +203,16 @@ def test_add_comments_no_bot_comments(mocker: MockerFixture) -> None:
     submission = {"number": 123, "channels": [], "packages": []}
     comments = [{"user": {"username": "someone_else"}, "body": "hello"}]
     mock_add_build_results = mocker.patch("openqabot.loader.gitea.add_build_results")
-    gitea.add_comments_and_referenced_build_results(submission, comments, dry=True)
+    gitea.add_comments_and_referenced_build_results(submission, comments, fake_data=True)
     mock_add_build_results.assert_not_called()
 
 
 def test_add_comments_bot_comments_no_urls(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
     """Verify that a warning is logged if bot comments exist but contain no URLs."""
     caplog.set_level(logging.WARNING, logger="bot.loader.gitea")
-    submission = {"number": 123, "channels": [], "packages": []}
+    submission = {"number": 123, "project": "owner/repo", "channels": [], "packages": []}
     comments = [{"user": {"username": "autogits_obs_staging_bot"}, "body": "No URLs here"}]
     mock_add_build_results = mocker.patch("openqabot.loader.gitea.add_build_results")
-    gitea.add_comments_and_referenced_build_results(submission, comments, dry=True)
+    gitea.add_comments_and_referenced_build_results(submission, comments, fake_data=True)
     mock_add_build_results.assert_not_called()
-    assert "PR git:123: No OBS URLs found in comments from autogits_obs_staging_bot" in caplog.text
+    assert "PR git:owner/repo:123: No OBS URLs found in comments from autogits_obs_staging_bot" in caplog.text

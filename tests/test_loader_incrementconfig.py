@@ -22,20 +22,17 @@ def test_config_parsing(caplog: pytest.LogCaptureFixture) -> None:
     assert configs[0].flavor == "any"
     assert configs[0].project_base == "FOO"
     assert configs[0].build_project_suffix == "TEST"
-    assert configs[0].diff_project_suffix == "PUBLISH/product"
     assert configs[0].build_listing_sub_path == "product"
     assert configs[0].build_regex == "some.*regex"
     assert configs[0].product_regex == "^Foo.*"
     assert configs[0].archs == {"x86_64", "aarch64", "ppc64le"}
     assert configs[0].packages == ["kernel-source", "kernel-azure"]
     assert configs[0].build_project() == "FOO:TEST"
-    assert configs[0].diff_project_url() == "http://download.suse.de/ibs/FOO:/PUBLISH/product"
     assert configs[1].distri == "bar"
     assert configs[1].version == "42"
     assert configs[1].flavor == "Test-Increments"
     assert configs[1].project_base == ""  # ruff: ignore[compare-to-empty-string]
     assert configs[1].build_project() == "ToTest"
-    assert configs[1].diff_project_url() == "http://download.suse.de/ibs/none"
 
     path = Path("tests/fixtures/config")
     caplog.set_level(logging.DEBUG, logger="bot.loader.config")
@@ -51,9 +48,7 @@ def test_config_parsing(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_config_parsing_from_args() -> None:
-    config = IncrementConfig.from_args(
-        Namespace(increment_config=None, distri="sle", version="16.0", flavor="Online-Increments")
-    )
+    config = IncrementConfig.from_args(Namespace(distri="sle", version="16.0", flavor="Online-Increments"))
     assert len(config) == 1
     assert config[0].distri == "sle"
     assert config[0].version == "16.0"
@@ -67,7 +62,7 @@ def test_config_parsing_from_args() -> None:
 def test_config_parsing_from_args_with_path(config_index: int, expected_distri: str) -> None:
     path = Path("tests/fixtures/config-increment-approver")
     configs = IncrementConfig.from_args(
-        Namespace(increment_config=path, distri="sle", version="16.0", flavor="Online-Increments")
+        Namespace(configs=path, distri="sle", version="16.0", flavor="Online-Increments")
     )
     assert len(configs) == 2
     config = configs[config_index]
@@ -79,20 +74,10 @@ def test_config_parsing_from_args_with_path(config_index: int, expected_distri: 
     assert additional_settings.items() <= config.settings.items()
 
 
-def test_config_parsing_from_args_with_auto_discovery() -> None:
-    path = Path("tests/fixtures/config-increment-approver")
-    configs = IncrementConfig.from_args(
-        Namespace(increment_config=None, configs=path, distri="sle", version="16.0", flavor="Online-Increments")
-    )
-    assert len(configs) == 2
-    assert configs[0].distri == "foo"
-    assert configs[1].distri == "bar"
-
-
 def test_config_parsing_from_args_fallback_to_cli() -> None:
     path = Path("tests/fixtures/config")
     configs = IncrementConfig.from_args(
-        Namespace(increment_config=None, configs=path, distri="sle", version="16.0", flavor="Online-Increments")
+        Namespace(configs=path, distri="sle", version="16.0", flavor="Online-Increments")
     )
     assert len(configs) == 1
     assert configs[0].distri == "sle"
@@ -119,7 +104,6 @@ def test_config_parsing_reference_repos() -> None:
         "distri": "sle",
         "project_base": "BASE",
         "build_project_suffix": "BUILD",
-        "diff_project_suffix": "DIFF",
         "build_listing_sub_path": "path",
         "build_regex": "regex",
         "product_regex": "pregex",
@@ -154,7 +138,6 @@ def test_config_parsing_with_arch() -> None:
         "distri": "sle",
         "project_base": "BASE",
         "build_project_suffix": "BUILD",
-        "diff_project_suffix": "DIFF",
         "build_listing_sub_path": "path",
         "build_regex": "regex",
         "product_regex": "pregex",
@@ -169,7 +152,6 @@ def test_config_parsing_with_arch_and_archs() -> None:
         "distri": "sle",
         "project_base": "BASE",
         "build_project_suffix": "BUILD",
-        "diff_project_suffix": "DIFF",
         "build_listing_sub_path": "path",
         "build_regex": "regex",
         "product_regex": "pregex",
@@ -183,7 +165,7 @@ def test_config_parsing_with_arch_and_archs() -> None:
 def test_config_parsing_from_args_with_arch_override() -> None:
     path = Path("tests/fixtures/config-increment-approver")
     configs = IncrementConfig.from_args(
-        Namespace(increment_config=path, distri="sle", version="16.0", flavor="Online-Increments", arch="s390x")
+        Namespace(configs=path, distri="sle", version="16.0", flavor="Online-Increments", arch="s390x")
     )
     assert len(configs) == 2
     assert configs[0].archs == {"s390x"}
@@ -192,7 +174,7 @@ def test_config_parsing_from_args_with_arch_override() -> None:
 
 def test_config_parsing_from_args_direct_with_arch() -> None:
     config = IncrementConfig.from_args(
-        Namespace(increment_config=None, distri="sle", version="16.0", flavor="Online-Increments", arch="s390x")
+        Namespace(distri="sle", version="16.0", flavor="Online-Increments", arch="s390x")
     )
     assert len(config) == 1
     assert config[0].archs == {"s390x"}
