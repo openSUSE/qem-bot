@@ -4,12 +4,12 @@
 
 from __future__ import annotations
 
-import datetime
 from collections import defaultdict
-from datetime import UTC
+from datetime import UTC, datetime
 from itertools import chain
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, NamedTuple
+from urllib.parse import urlencode
 
 import requests
 
@@ -17,6 +17,7 @@ from openqabot import config, dashboard
 from openqabot.errors import NoTestIssuesError, SameBuildExistsError
 from openqabot.loader.repohash import merge_repohash
 from openqabot.pc_helper import apply_public_cloud_settings
+from openqabot.priority import openqa_priority
 
 from .baseconf import BaseConf, JobConfig
 from .types import ChannelType, ProdVer, Repos, get_channel_type
@@ -32,7 +33,13 @@ VALID_AGGREGATE_KEYS = frozenset({"FLAVOR", "archs", "onetime", "packages", "exc
 
 
 def _submission_hash(submission: Submission, issues_arch: str, version: str) -> str:
-    return f"{submission.id}:{submission.revisions_with_fallback(issues_arch, version)}"
+    """Return the repohash component identifying a single submission.
+
+    Incidents are keyed by ``(number, project, type)`` on the dashboard, so
+    same-numbered submissions from different projects must hash differently.
+    """
+    revisions = submission.revisions_with_fallback(issues_arch, version)
+    return f"{submission.type}:{submission.project}:{submission.id}:{revisions}"
 
 
 class PostData(NamedTuple):
@@ -87,7 +94,7 @@ class Aggregate(BaseConf):
         if repohash == old_repohash:
             raise SameBuildExistsError
 
-        today = datetime.datetime.now(tz=UTC).date().strftime("%Y%m%d")
+        today = datetime.now(tz=UTC).date().strftime("%Y%m%d")
         counter = int(build.rsplit("-", maxsplit=1)[-1]) + 1 if build.startswith(today) else 1
         return f"{today}-{counter}"
 
@@ -149,19 +156,24 @@ class Aggregate(BaseConf):
         for template, issues in data.test_repos.items():
             full_post["openqa"][template] = ",".join(issues)
 
-        # Remove duplicates while preserving Submission objects
+        # Remove duplicates while preserving Submission objects. An incident is
+        # identified by its number together with project and type, so numeric
+        # ids that collide across projects must not be collapsed.
         seen = set()
         unique_incidents = []
         for sub in full_post["qem"]["incidents"]:
-            if sub.id not in seen:
-                seen.add(sub.id)
+            key = (sub.id, sub.project, sub.type)
+            if key not in seen:
+                seen.add(key)
                 unique_incidents.append(sub)
         full_post["qem"]["incidents"] = unique_incidents
 
     def _finalize_post(self, full_post: dict[str, Any], arch: str) -> None:
         """Finalize the dashboard post with metadata and summary information."""
+        incident_url = config.settings.dashboard_url
         full_post["openqa"]["__DASHBOARD_INCIDENTS_URL"] = ",".join(
-            config.settings.dashboard_url("incident", sub.id) for sub in full_post["qem"]["incidents"]
+            f"{incident_url('incident', sub.id)}?{urlencode({'project': sub.project, 'type': sub.type})}"
+            for sub in full_post["qem"]["incidents"]
         )
         full_post["openqa"]["__SMELT_INCIDENTS_URL"] = ",".join(
             f"{config.settings.smelt_url}/incident/{sub.id}"
@@ -174,7 +186,9 @@ class Aggregate(BaseConf):
         full_post["qem"]["build"] = full_post["openqa"]["BUILD"]
         full_post["qem"]["arch"] = arch
         full_post["qem"]["product"] = self.product
-        full_post["qem"]["incidents"] = [sub.id for sub in full_post["qem"]["incidents"]]
+        full_post["qem"]["incidents"] = [
+            {"number": sub.id, "project": sub.project, "type": sub.type} for sub in full_post["qem"]["incidents"]
+        ]
 
     def create_full_post(
         self,
@@ -210,7 +224,9 @@ class Aggregate(BaseConf):
             (s.priority for s in chain.from_iterable(data.test_submissions.values()) if s.priority is not None),
             default=0,
         ):
-            full_post["openqa"]["_PRIORITY"] = config.settings.base_prio - (max_prio // config.settings.priority_scale)
+            full_post["openqa"]["_PRIORITY"] = openqa_priority(
+                config.settings.aggregate_priority_offset, config.settings.aggregate_priority_scale, max_prio
+            )
 
         self._finalize_post(full_post, arch)
         return full_post

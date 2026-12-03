@@ -180,18 +180,18 @@ incidents:
 
 ## Structure of product definitions for product increments
 The `increment-approve` command uses a different configuration format than
-described above. The `increment-approve` can be run with its configuration
-specified in the form of CLI arguments, see `qem-bot increment-approve -h` for
-details. Alternatively, a config file (or directory) can be specified via
-`qem-bot increment-approve --increment-config /path/to/config.yaml`. This config
+described above. It reads its increment definitions from the
+`product_increments` key of the config file (or directory) specified via the
+global `--configs` option, so they can be kept together with the product
+metadata, e.g. `qem-bot --configs /path/to/config.yaml increment-approve`. If no
+increment definitions are found there, the configuration is taken from CLI
+arguments instead, see `qem-bot increment-approve -h` for details. A config
 file can contain one or more increment definitions, e.g.:
 
 ```
 product_increments:
 - distri: opensuse
   project_base: openSUSE:Factory
-  build_project_suffix: ToTest
-  diff_project_suffix: PUBLISH/product
   build_regex: '…'
   build_listing_sub_path: product
   product_regex: '^openSUSE-.*'
@@ -203,6 +203,7 @@ product_increments:
   reference_repos:
     SLES: SUSE/Products/SLE-Product-SLES/16.0/product
     SLES-SAP: SUSE/Products/SLE-Product-SLES-SAP/16.0/product
+    SLE-HA: null
   packages:
   - foo
   - bar
@@ -225,13 +226,34 @@ specify multiple increment definitions, each with their own project on OBS to
 monitor for new increment requests. The fields `archs` and `packages` allow
 filtering similar to what is possible for incidents.
 
-* `reference_repos` - optional mapping of code stream names (derived from the openQA `FLAVOR` parameter) to OBS project/repository paths. When specified, the bot will use these repositories as the base for computing the package diff for that code stream instead of the default `project_base : diff_project_suffix`. For product increments following a directory-based structure (like SLFO), the bot automatically augments both the build and reference paths with the channel name (original flavor), version, repository suffix, and architecture. This is particularly useful for cases where the base might differ per code stream.
+* `reference_repos` - optional mapping of code stream names (derived from the openQA `FLAVOR` parameter) to OBS project/repository paths or full URLs. When specified, the bot will use these repositories as the base for computing the package diff for that code stream. For product increments following a directory-based structure (like SLFO), the bot automatically augments the build paths with the channel name (original flavor), version, repository suffix, and architecture. This is particularly useful for cases where the base might differ per code stream. The reference mapping keys also define which channels will be included in the `INCREMENT_REPO` variable. If the reference repository URL is `null`, the channel will only be added to `INCREMENT_REPO` and package diff will be skipped.
 
 ### Filtering logic for product increments
 When computing package diffs and determining additional builds, the following packages are automatically skipped:
 * Initial livepatches (version matching `1` or `1.*`).
-* Debuginfo packages (name containing `-debuginfo`).
 * Source and NoSource architectures (`src` or `nosrc`).
+
+### Priority of product increment jobs
+When `reference_repos` are configured, `qem-bot` derives the openQA `_PRIORITY` of
+a product increment from the updates it contains, i.e. from the submissions the
+dashboard still lists as pending release (merged and released updates are not
+returned by the dashboard API at all, so they cannot pin a later increment).
+Every such submission whose packages appear in the repository diff for the same
+product version drives the priority of the increment:
+
+```
+openQA priority = QEM_BOT_PI_PRIORITY_OFFSET - max included priority // QEM_BOT_PI_PRIORITY_SCALE
+```
+
+With the defaults (420 and 5) the increment of routine content lands at 380 to
+420, behind the incidents and aggregates of the same content, while an urgent
+update (SMELT priority 1500) still moves the increment to 120. The derived value
+applies to the base product and to every product of `additional_builds`. A
+`_PRIORITY` in `settings` overrides it. When the dashboard is unavailable the
+anchor of the band (420 with the defaults) applies instead of openQA's default
+of 50, so an outage cannot make increments preempt the maintenance queue. Only
+without a reference repository diff is no `_PRIORITY` sent at all. Already
+queued increment jobs are not reprioritized.
 
 ### Behavior of `increment-approve` command
 `qem-bot` will go through all listed product increments. This is the sequence for
@@ -242,18 +264,20 @@ the example configuration above:
 2. The `product` subdirectory (as specified via `build_listing_sub_path`) of the
    download repository is checked for files matching `build_regex` to determine
    the available `FLAVOR` and `ARCH` values and the `BUILD` number.
+    * `build_listing_sub_path` and `build_regex` govern build/ISO discovery.
     * The `DISTRI` variable is taken as-is from the config, e.g. here `DISTRI`
       will always be `opensuse` or `sle`.
     * The product name is also deduced via `build_regex` and then matched
       against `product_regex`. The increment definition is only considered when
       the `product_regex` matches.
-3. A diff between the download repository under `openSUSE:Factory:PUBLISH/product`
-   and `openSUSE:Factory:ToTest/product` is computed. If this is not wanted
-   `diff_project_suffix` can be set to `none` to skip this step.
+3. A diff between the repositories resolved via `reference_repos` is computed.
+    * The package names listed in `pacakges` are matched against the diff.
+      The regular scheduled product will be created only if the `packages` list
+      is empty or at least one of the package names was found in the diff.
     * The regexes specified under `additional_builds` are matched against
       packages which have changed in the product increment. For each match, an
-      additional scheduled product with the specified `build_suffix` and
-      `settings`. For instance, here an additional scheduled product with
+      additional scheduled product gets created with the specified `build_suffix`
+      and `settings`. For instance, here an additional scheduled product with
       settings like `BUILD=1234-kernel-livepatch` and `FLAVOR=Base-RT-Updates`
       would be created if a package like `kernel-livepatch-6_12_0-160000_5-rt`
       is added/changed by the product increment.
@@ -275,3 +299,31 @@ services and tweaking global behavior.
 
 For a full list of available environment variables and their default values, please
 refer to the source code in [openqabot/config.py](../openqabot/config.py).
+
+Job priority variables:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `QEM_BOT_DEFAULT_PRIO` | `50` | openQA priority for submissions without a submission priority. `override_priority` is interpreted relative to this value. |
+| `QEM_BOT_PRIORITY_OFFSET` | `375` | Base of the openQA priority: openQA priority = offset minus the submission priority divided by the scale, rounded down. |
+| `QEM_BOT_PRIORITY_SCALE` | `2` | Divisor applied to the submission priority in the formula above. |
+| `QEM_BOT_AGGREGATE_PRIORITY_OFFSET` | `320` | Base of the openQA priority for aggregate tests: openQA priority = offset minus the maximum submission priority divided by the scale, rounded down. |
+| `QEM_BOT_AGGREGATE_PRIORITY_SCALE` | `5` | Divisor applied to the maximum submission priority in aggregate tests. |
+| `QEM_BOT_PI_PRIORITY_OFFSET` | `420` | Base of the openQA priority for product increments: openQA priority = offset minus the maximum priority of the included updates divided by the scale, rounded down. |
+| `QEM_BOT_PI_PRIORITY_SCALE` | `5` | Divisor applied to the maximum included update priority in product increments. |
+| `QEM_BOT_MIN_PRIO_DELTA` | `5` | Smallest difference between the stored and the recomputed openQA priority that triggers rewriting still scheduled jobs. `0` rewrites on any difference. |
+
+The priority computed at scheduling time is re-applied to jobs that are still
+scheduled when `submissions-run` or `full-run` runs again, so a later SMELT or
+Gitea priority change reaches the openQA queue without rescheduling. Only jobs
+of the same build, flavor, architecture, version and repository hash are
+touched, development groups are skipped, aggregate tests and jobs created by
+`gitea-trigger` are not covered, and `--ignore-onetime` disables the
+reprioritization together with the scheduling. openQA's own priority penalties
+for long-running and resource-heavy jobs (shown in the job as
+`_PRIORITY_EXPLANATION`) are preserved, only their difference to the stored
+base priority is applied. The reprioritization runs only against the main
+openQA instance and is applied all or nothing: a failed openQA write or
+dashboard update restores the jobs already changed, so the next run retries
+the whole context instead of shifting it twice. A `--dry` run logs the planned
+changes instead.

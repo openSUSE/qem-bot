@@ -22,10 +22,12 @@ from openqabot.errors import NoResultsError
 from openqabot.loader.gitea import read_json_file
 from openqabot.loader.qem import JobAggr
 from openqabot.openqa import OpenQAInterface
+from openqabot.priority import dashboard_submissions
 from openqabot.repodiff import Package
 from openqabot.requests import find_request_on_obs, get_obs_request_list
 
 from .helpers import (
+    ReviewState,
     add_two_passed_response,
     f_sub_approver,
     fake_change_review_state,
@@ -107,14 +109,22 @@ def fake_openqa_comment_api() -> None:
     )
 
 
-def make_approver(submission: int = 0, *, mocker: MockerFixture | None = None, comment: bool = False) -> int:
+def make_approver(submission: int | str = 0, *, mocker: MockerFixture | None = None, comment: bool = False) -> int:
     if mocker:
         mocker.patch("openqabot.approver.Commenter", autospec=True)
+    # The CLI now expects a single "<type>:<project>:<id>" string. Translate the
+    # helper's plain smelt submission number into that form; 0/None still means
+    # "all submissions".
+    incident = (
+        f"smelt:SUSE:Maintenance:{submission}:{submission}"
+        if isinstance(submission, int) and submission
+        else submission
+    )
     args = Namespace(
         dry=True,
         token="123",
         all_submissions=False,
-        incident=submission,
+        incident=incident,
         gitea_token=None,
         comment=comment,
     )
@@ -126,6 +136,12 @@ def make_approver(submission: int = 0, *, mocker: MockerFixture | None = None, c
 @pytest.fixture(autouse=True)
 def _auto_clear_cache() -> None:
     clear_cache()
+    dashboard_submissions.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def fake_priority_submissions(mocker: MockerFixture) -> None:
+    mocker.patch("openqabot.priority.get_submissions", return_value=[])
 
 
 @pytest.fixture(scope="session")
@@ -154,7 +170,7 @@ def _mock_load_dotenv(mocker: MockerFixture) -> None:
 def fake_qem(request: pytest.FixtureRequest, mocker: MockerFixture) -> None:
     request_param = request.node.get_closest_marker("qem_behavior").args[0]
 
-    def f_sub_settins(sub: int, submission_type: str | None = None, **_kwargs: Any) -> list[JobAggr]:  # ruff: ignore[unused-function-argument]
+    def f_sub_settins(sub: int, *_args: Any, **_kwargs: Any) -> list[JobAggr]:
         if "inc" in request_param:
             msg = "No results for settings"
             raise NoResultsError(msg)
@@ -173,7 +189,7 @@ def fake_qem(request: pytest.FixtureRequest, mocker: MockerFixture) -> None:
         }
         return results.get(sub, [])
 
-    def f_aggr_settings(sub: int, submission_type: str | None = None) -> list[JobAggr]:  # ruff: ignore[unused-function-argument]
+    def f_aggr_settings(sub: int, *_args: Any, **_kwargs: Any) -> list[JobAggr]:
         if "aggr" in request_param:
             msg = "No results for settings"
             raise NoResultsError(msg)
@@ -188,7 +204,7 @@ def fake_qem(request: pytest.FixtureRequest, mocker: MockerFixture) -> None:
 
     mocker.patch(
         "openqabot.approver.get_single_submission",
-        side_effect=lambda i, **_kwargs: [s for s in f_sub_approver() if s.sub == i],
+        side_effect=lambda i, *_args, **_kwargs: [s for s in f_sub_approver() if s.sub == i],
     )
     mocker.patch("openqabot.approver.get_submissions_approver", side_effect=f_sub_approver)
     mocker.patch("openqabot.approver.get_submission_settings", side_effect=f_sub_settins)
@@ -272,3 +288,6 @@ def mock_osc(mocker: MockerFixture) -> None:
     mocker.patch("osc.core.get_request_list", side_effect=fake_get_request_list)
     mocker.patch("osc.core.change_review_state", side_effect=fake_change_review_state)
     mocker.patch("osc.conf.get_config", side_effect=fake_osc_get_config)
+    req = mocker.Mock()
+    req.reviews = [ReviewState("review", settings.obs_group)]
+    mocker.patch("osc.core.Request.from_api", return_value=req)

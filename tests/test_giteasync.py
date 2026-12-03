@@ -89,7 +89,7 @@ def fake_dashboard_replyback() -> None:
 
 @pytest.fixture
 def fake_repo() -> None:
-    url = f"{settings.obs_download_url}/SUSE:/SLFO:/1.1.99:/PullRequest:/124:/SLES/standard/repo"
+    url = f"{settings.obs_download_url}/SUSE:/SLFO:/1.1.99:/PullRequest:/124:/SLES/standard/repo/"
     listing = Path("tests/fixtures/responses/test-product-repo.json").read_bytes()
     responses.add(GET, url, body=listing, match=[matchers.query_param_matcher({"jsontable": "1"})])
 
@@ -120,8 +120,16 @@ def fake_osc_get_config(override_apiurl: str) -> None:
 
 
 def fake_get_multibuild_data(obs_project: str) -> str:
+    if obs_project == "SUSE:SLFO:1.1.99:PullRequest:124":
+        url = f"http://obs/build/{obs_project}/000productcompose/_multibuild"
+        raise HTTPError(url, 404, "Not found", cast("Any", {}), None)
     assert obs_project == "SUSE:SLFO:1.1.99:PullRequest:124:SLES"
     return read_utf8("_multibuild-124-" + obs_project + ".xml")
+
+
+def fake_get_productcompose_contents(obs_project: str) -> list[str]:
+    assert obs_project == "SUSE:SLFO:1.1.99:PullRequest:124:SLES"
+    return [read_utf8("productcompose-124-" + obs_project + ".yaml")]
 
 
 @pytest.fixture
@@ -143,12 +151,21 @@ def args() -> SimpleNamespace:
     )
 
 
+def patch_http_get(mocker: MockerFixture, side_effect: Any) -> None:
+    """Patch every loader module that reads OBS results."""
+    for module in ("gitea", "parentbuild"):
+        mocker.patch(f"openqabot.loader.{module}.http_GET", side_effect=side_effect)
+
+
 @pytest.fixture
 def gitea_sync_mocks(mocker: MockerFixture) -> None:
-    mocker.patch("openqabot.loader.gitea.http_GET", side_effect=fake_osc_http_get)
+    patch_http_get(mocker, fake_osc_http_get)
     mocker.patch("osc.util.xml.xml_parse", side_effect=fake_osc_xml_parse)
     mocker.patch("osc.conf.get_config", side_effect=fake_osc_get_config)
     mocker.patch("openqabot.loader.gitea.get_multibuild_data", side_effect=fake_get_multibuild_data)
+    mocker.patch(
+        "openqabot.loader.productcompose.get_productcompose_contents", side_effect=fake_get_productcompose_contents
+    )
 
 
 def run_gitea_sync(
@@ -162,7 +179,7 @@ def run_gitea_sync(
     caplog.set_level(logging.DEBUG, logger="bot.loader.gitea")
 
     if no_build_results:
-        mocker.patch("openqabot.loader.gitea.http_GET", side_effect=noop_osc_http_get)
+        patch_http_get(mocker, noop_osc_http_get)
 
     assert GiteaSync(args)() == 0
 
@@ -184,7 +201,7 @@ def test_sync_with_product_repo(mocker: MockerFixture, caplog: pytest.LogCapture
     expected_repo = "SUSE:SLFO:1.1.99:PullRequest:124:SLES"
     assert "Relevant archs for " + expected_repo + ": ['aarch64', 'x86_64']" in caplog.messages
     assert "Loaded 7 active PRs from products/SLFO" in caplog.messages
-    assert "Fetching info for PR git:131 from Gitea" in caplog.messages
+    assert "Fetching info for PR git:products/SLFO:131 from Gitea" in caplog.messages
     assert "Syncing Gitea PRs to QEM Dashboard: Considering 1 submissions" in caplog.messages
     assert any("/api/experimental/v2/updates/" in cast("Any", call.request).url for call in responses.calls)
     assert len(cast("Any", responses.calls[-1].response).json()) == 1
@@ -251,7 +268,10 @@ def test_sync_with_codestream_repo(
 def test_sync_without_results(mocker: MockerFixture, caplog: pytest.LogCaptureFixture, args: SimpleNamespace) -> None:
     args.allow_build_failures = False
     run_gitea_sync(mocker, caplog, args, no_build_results=True)
-    m = "Skipping PR git:124: No packages have been built/published (there are 0 failed/unpublished packages)"
+    m = (
+        "Skipping PR git:products/SLFO:124: "
+        "No packages have been built/published (there are 0 failed/unpublished packages)"
+    )
     assert m in caplog.messages
 
 
@@ -269,11 +289,13 @@ def test_extracting_product_name_and_version() -> None:
 
 def test_handling_unavailable_build_info(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger="bot.loader.gitea")
-    mocker.patch("openqabot.loader.gitea.http_GET", side_effect=fake_urllib_http_error)
-    submission = {}
-    add_build_results(submission, ["https://foo/project/show/bar"], dry=False)
+    patch_http_get(mocker, fake_urllib_http_error)
+    mocker.patch("openqabot.loader.gitea.get_multibuild_data", side_effect=fake_urllib_http_error)
+    submission = {"packages": []}
+    add_build_results(submission, ["https://foo/project/show/bar"], fake_data=False)
     assert submission["successful_packages"] == []
     assert submission["failed_or_unpublished_packages"] == ["bar"]
+    assert "Could not determine relevant architectures for bar" in caplog.text
     assert "Build results for project bar unreadable, skipping:" in caplog.text
     assert "Traceback" not in caplog.text
 
@@ -284,7 +306,8 @@ def test_reviewing_pr() -> None:
     review_pr({"token": "foo"}, "orga/repo", 42, "accepted", "12345", approve=True)
 
 
-def test_computing_repo_url() -> None:
+def test_computing_repo_url(mocker: MockerFixture) -> None:
+    mocker.patch("openqabot.loader.gitea.published_products", return_value=frozenset({"Foo", "Foo-Bar"}))
     repos = Repos("product", "1.2", "x86_64")
 
     url = compute_repo_url_for_job_setting("base", repos, "Foo", "16.0")
@@ -301,6 +324,15 @@ def test_computing_repo_url() -> None:
         compute_repo_url_for_job_setting("base", repos_no_ver, "Foo", None)
 
 
+def test_computing_repo_url_of_product_not_in_product_repo(mocker: MockerFixture) -> None:
+    mocker.patch("openqabot.loader.gitea.published_products", return_value=frozenset({"SLES-NVIDIA"}))
+    repos = Repos("SUSE:SLFO", "1.3:PullRequest:10936:SLES-NVIDIA", "aarch64", "16.1")
+
+    url = compute_repo_url_for_job_setting("base", repos, ["SLES"], "16.1")
+
+    assert url == "base/SUSE:/SLFO:/1.3:/PullRequest:/10936:/SLES-NVIDIA/product/repo/SLES-NVIDIA-16.1-aarch64/"
+
+
 def test_computing_repo_url_empty_product() -> None:
     repo = ProdVer("product", "1.2")
     url = repo.compute_url("base", "", "x86_64")
@@ -314,7 +346,7 @@ def test_adding_packages_from_files() -> None:
         {"filename": "bar/_patchinfo", "raw_url": "bar"},
         {"filename": "baz/_patchinfo", "raw_url": None},
     ]
-    add_packages_from_files(submission, {}, files, dry=True)
+    add_packages_from_files(submission, {}, files, fake_data=True)
     assert submission["packages"] == ["tree", "tree"], "package added twice (once for each patchinfo with raw_url)"
 
 
@@ -341,7 +373,9 @@ def test_gitea_sync_amqp(args: SimpleNamespace, mocker: MockerFixture, caplog: p
     }
     # check successful code path
     sync._on_amqp_message(message, "suse.src.*.pull_request.opened")  # ruff: ignore[private-member-access]
-    mock_update.assert_called_once_with([mock_subm], params={"type": "git"}, retry=args.retry)
+    mock_update.assert_called_once_with(
+        [mock_subm], params={"type": "git", "project": "products/SLFO"}, retry=args.retry
+    )
     mock_update.reset_mock()
 
     # check dry run

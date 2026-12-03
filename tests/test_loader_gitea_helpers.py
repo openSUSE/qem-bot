@@ -4,6 +4,7 @@
 
 import json
 import logging
+from http import HTTPStatus
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -13,6 +14,7 @@ from pytest_mock import MockerFixture
 
 from openqabot.loader import gitea
 from openqabot.types.pullrequest import PullRequest
+from openqabot.types.types import Repos
 
 
 @pytest.fixture
@@ -78,15 +80,30 @@ def test_get_product_version_from_repo_listing_json_error(mocker: MockerFixture)
     assert mock_log.info.called
 
 
-def test_get_product_version_from_repo_listing_http_error(mocker: MockerFixture) -> None:
+@pytest.mark.parametrize(
+    ("response", "expected_log_level"),
+    [
+        (None, "warning"),
+        (MagicMock(status_code=HTTPStatus.NOT_FOUND), "info"),
+        (MagicMock(status_code=HTTPStatus.INTERNAL_SERVER_ERROR), "warning"),
+    ],
+)
+def test_get_product_version_from_repo_listing_http_error(
+    mocker: MockerFixture, response: MagicMock | None, expected_log_level: str
+) -> None:
     gitea.get_product_version_from_repo_listing.cache_clear()
     mock_log = mocker.patch("openqabot.loader.gitea.log")
     mock_response = MagicMock()
-    mock_response.raise_for_status.side_effect = requests.exceptions.HTTPError("error")
+    mock_response.raise_for_status.side_effect = requests.exceptions.HTTPError("error", response=response)
     mocker.patch.object(gitea.retried_requests, "get", return_value=mock_response)
     res = gitea.get_product_version_from_repo_listing("project", "product", "repo")
     assert not res
-    assert mock_log.warning.called
+    if expected_log_level == "info":
+        assert mock_log.info.called
+        assert not mock_log.warning.called
+    else:
+        assert mock_log.warning.called
+        assert not mock_log.info.called
 
 
 def test_get_product_version_from_repo_listing_request_exception(
@@ -104,7 +121,7 @@ def test_add_packages_from_patchinfo_non_dry(mocker: MockerFixture) -> None:
     mock_get = mocker.patch("openqabot.loader.gitea.retried_requests.get")
     mock_get.return_value.content = b"<patchinfo><package>pkg1</package></patchinfo>"
     incident = {"packages": []}
-    gitea.add_packages_from_patchinfo(incident, {}, "url", dry=False)
+    gitea.add_packages_from_patchinfo(incident, {}, "url", fake_data=False)
     assert incident["packages"] == ["pkg1"]
 
 
@@ -113,7 +130,7 @@ def test_add_packages_from_patchinfo_parse_error(mocker: MockerFixture, caplog: 
     mock_get = mocker.patch("openqabot.loader.gitea.retried_requests.get")
     mock_get.return_value.content = b"."
     incident = {"packages": []}
-    gitea.add_packages_from_patchinfo(incident, {}, "url", dry=False)
+    gitea.add_packages_from_patchinfo(incident, {}, "url", fake_data=False)
     assert incident["packages"] == []
     assert "Failed to parse patchinfo from url: Start tag expected, '<' not found" in caplog.text
 
@@ -212,13 +229,13 @@ def test_read_json_file_list_throws_on_dict(mocker: MockerFixture) -> None:
 
 def test_is_build_acceptable_fail(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger="bot.loader.gitea")
-    incident = {"failed_or_unpublished_packages": ["pkg1"], "successful_packages": ["pkg2"]}
+    incident = {"project": "owner/repo", "failed_or_unpublished_packages": ["pkg1"], "successful_packages": ["pkg2"]}
     assert not gitea.is_build_acceptable_and_log_if_not(incident, 123)
-    assert "Skipping PR git:123: Not all packages succeeded or published" in caplog.text
+    assert "Skipping PR git:owner/repo:123: Not all packages succeeded or published" in caplog.text
 
 
 def test_is_build_acceptable_success() -> None:
-    incident = {"failed_or_unpublished_packages": [], "successful_packages": ["pkg1"]}
+    incident = {"project": "owner/repo", "failed_or_unpublished_packages": [], "successful_packages": ["pkg1"]}
     assert gitea.is_build_acceptable_and_log_if_not(incident, 123)
 
 
@@ -443,3 +460,105 @@ def test_check_response_other_statuses(status_code: int) -> None:
     mock_response = MagicMock(status_code=status_code)
     # Should not raise SystemExit
     gitea.check_response(mock_response)
+
+
+@pytest.mark.parametrize(
+    ("repo", "product_repo", "published", "expected", "expected_log"),
+    [
+        (Repos("SUSE:SLFO", "1.3:PullRequest:10936:SLES", "aarch64"), None, set(), ["SLES"], ""),
+        (Repos("SUSE:SLFO", "1.3:PullRequest:10936:SLES", "aarch64"), "SLES", set(), ["SLES"], ""),
+        (
+            Repos("SUSE:SLFO", "1.3:PullRequest:10936:SLES", "aarch64"),
+            ["SLES-HA", "SLES"],
+            set(),
+            ["SLES-HA", "SLES"],
+            "",
+        ),
+        (
+            Repos("SUSE:SLFO", "1.3:PullRequest:10936:SLES", "aarch64"),
+            ["SLES-SAP"],
+            {"SLE-BCI", "SLES", "SLES-SAP"},
+            ["SLES-SAP"],
+            "",
+        ),
+        (
+            Repos("SUSE:SLFO", "1.3:PullRequest:10936:SLES-NVIDIA", "aarch64"),
+            ["SLES"],
+            {"SLES-NVIDIA"},
+            ["SLES-NVIDIA"],
+            "",
+        ),
+        (Repos("SUSE:SLFO", "1.3:PullRequest:10936:SLES-NVIDIA", "aarch64"), ["SLES"], set(), ["SLES"], ""),
+        (
+            Repos("SUSE:SLFO", "1.3:PullRequest:10936:SLES-NVIDIA", "aarch64"),
+            None,
+            {"SLES-NVIDIA"},
+            ["SLES-NVIDIA"],
+            "",
+        ),
+        (
+            Repos("SUSE:SLFO", "Kernel:1.0:PullRequest:385:SL-Micro-6.1", "ppc64le"),
+            None,
+            {"SL-Micro", "SL-Micro-Extras"},
+            ["SL-Micro"],
+            "publishes product SL-Micro, not SL-Micro-6.1",
+        ),
+        (
+            Repos("SUSE:SLFO", "Kernel:1.0:PullRequest:385:SL-Micro-6.1", "ppc64le"),
+            None,
+            {"SLES", "SL-Micro-Extras"},
+            ["SL-Micro-6.1"],
+            "publishes ['SL-Micro-Extras', 'SLES'] instead of the configured []",
+        ),
+        (
+            Repos("SUSE:SLFO", "1.3:PullRequest:10936:SLES-NVIDIA", "aarch64"),
+            ["SLES"],
+            {"SLES-HA"},
+            ["SLES-NVIDIA"],
+            "publishes ['SLES-HA'] instead of the configured ['SLES']",
+        ),
+        (Repos("SUSE:SLFO", "1.2", "aarch64"), ["SLES"], {"SLES-NVIDIA"}, ["SLES"], ""),
+        (Repos("SLE-Module-Basesystem", "15-SP7", "x86_64"), ["SLES"], {"SLES"}, ["SLES"], ""),
+        (Repos("SLE-Module-Basesystem", "15-SP7", "x86_64"), None, set(), [""], ""),
+    ],
+)
+def test_product_names_for_channel(
+    mocker: MockerFixture,
+    caplog: pytest.LogCaptureFixture,
+    repo: Repos,
+    product_repo: list[str] | str | None,
+    published: set[str],
+    expected: list[str],
+    expected_log: str,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="bot.loader.gitea")
+    mocker.patch.object(gitea, "published_products", return_value=frozenset(published))
+
+    assert gitea.product_names_for_channel(repo, product_repo) == expected
+    assert (expected_log in caplog.text) if expected_log else not caplog.records
+
+
+def test_published_products_of_a_project(mocker: MockerFixture) -> None:
+    gitea.published_products.cache_clear()
+    mocked_response = mocker.Mock()
+    mocked_response.json.return_value = {
+        "data": [
+            {"name": "SLES-SAP-16.1-ppc64le"},
+            {"name": "SLES-SAP-16.1-ppc64le-Debug"},
+            {"name": "SLES-16.1-x86_64"},
+            {"name": "SLES-NVIDIA-16.1-aarch64"},
+            {"name": "repodata"},
+        ]
+    }
+    mocker.patch("openqabot.loader.gitea.retried_requests.get", return_value=mocked_response)
+
+    assert gitea.published_products("SUSE:SLFO:1.3:PullRequest:10936:SLES", "ppc64le") == frozenset({"SLES-SAP"})
+
+
+def test_published_products_of_unreadable_project(mocker: MockerFixture) -> None:
+    gitea.published_products.cache_clear()
+    mocked_response = mocker.Mock()
+    mocked_response.raise_for_status.side_effect = requests.exceptions.HTTPError
+    mocker.patch("openqabot.loader.gitea.retried_requests.get", return_value=mocked_response)
+
+    assert gitea.published_products("SUSE:SLFO:1.3:PullRequest:10936:SLES", "ppc64le") == frozenset()
