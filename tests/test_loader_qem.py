@@ -267,14 +267,19 @@ def test_get_single_submission(mock_get_json: MagicMock) -> None:
 
 def test_get_single_submission_not_found(mock_get_json: MagicMock, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.WARNING, logger="bot.loader.qem")
-    mock_get_json.return_value = {"error": "Incident not found"}
+    mock_get_json.side_effect = [{"error": "Incident not found"}, {"error": "Incident not found"}]
 
     res = get_single_submission(1, "SUSE:Maintenance:1", submission_type=DEFAULT_SUBMISSION_TYPE)
 
     assert res == []
     assert "not found on the dashboard" in caplog.text
-    mock_get_json.assert_called_once_with(
+    mock_get_json.assert_any_call(
         "api/incidents/1",
+        headers=settings.dashboard_token_dict,
+        params={"type": DEFAULT_SUBMISSION_TYPE, "project": "SUSE:Maintenance:1"},
+    )
+    mock_get_json.assert_called_with(
+        "app/api/submission/1",
         headers=settings.dashboard_token_dict,
         params={"type": DEFAULT_SUBMISSION_TYPE, "project": "SUSE:Maintenance:1"},
     )
@@ -672,3 +677,75 @@ def test_dashboard_put(mocker: MagicMock) -> None:
 
     assert response.status_code == 200
     assert response == mock_response
+
+
+def test_get_single_submission_inactive_incident_uses_submission_endpoint(
+    mock_get_json: MagicMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="bot.loader.qem")
+    mock_get_json.side_effect = [
+        {"error": "Incident not found"},
+        {
+            "details": {
+                "incident": {
+                    **_FULL_INCIDENT,
+                    "number": 123,
+                    "rr_number": 456,
+                    "type": "git",
+                    "project": "owner/repo",
+                }
+            }
+        },
+    ]
+
+    res = get_single_submission(123, "owner/repo", submission_type="git")
+
+    assert [(r.sub, r.req, r.type, r.project) for r in res] == [(123, 456, "git", "owner/repo")]
+    assert "Incident git:owner/repo:123 is inactive, falling back" in caplog.text
+    mock_get_json.assert_called_with(
+        "app/api/submission/123",
+        headers=settings.dashboard_token_dict,
+        params={"type": "git", "project": "owner/repo"},
+    )
+
+
+@pytest.mark.parametrize(
+    ("desc", "answer"),
+    [
+        ("error", {"error": "Missing project and type"}),
+        ("empty", {}),
+        ("missing details", {"details": {}}),
+        ("incident not an object", {"details": {"incident": "not-a-submission"}}),
+        ("not an object", ["not-a-submission"]),
+    ],
+)
+def test_get_single_submission_inactive_incident_without_details(
+    mock_get_json: MagicMock, caplog: pytest.LogCaptureFixture, desc: str, answer: object
+) -> None:
+    caplog.set_level(logging.WARNING, logger="bot.loader.qem")
+    mock_get_json.side_effect = [{"error": "Incident not found"}, answer]
+
+    res = get_single_submission(123, "owner/repo", submission_type="git")
+
+    assert res == [], desc
+    assert "returned no incident for git:owner/repo:123" in caplog.text, desc
+    assert "not found on the dashboard" in caplog.text, desc
+
+
+@pytest.mark.parametrize(
+    ("desc", "answer"),
+    [
+        ("active incident", {**_FULL_INCIDENT, "type": "git"}),
+        ("other error", {"error": "Some other error"}),
+    ],
+)
+def test_get_single_submission_active_incident_or_other_error_makes_one_request(
+    mock_get_json: MagicMock, caplog: pytest.LogCaptureFixture, desc: str, answer: object
+) -> None:
+    caplog.set_level(logging.INFO, logger="bot.loader.qem")
+    mock_get_json.return_value = answer
+
+    get_single_submission(1, "owner/repo", submission_type="git")
+
+    mock_get_json.assert_called_once()
+    assert "falling back" not in caplog.text, desc
