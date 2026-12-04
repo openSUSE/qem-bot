@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from logging import getLogger
 
 import osc.core
@@ -14,6 +15,7 @@ from openqabot import config, yaml12
 from openqabot.loader.fixtures import read_utf8
 
 ARCHS = {"x86_64", "aarch64", "ppc64le", "s390x"}
+PRODUCTCOMPOSE_PACKAGE = "000productcompose"
 SAFE_PROJECT_REGEX = re.compile(r"[A-Za-z0-9_:.+-]+")
 
 log = getLogger("bot.loader.productcompose")
@@ -29,15 +31,55 @@ def safe_fake_project(obs_project: str, *, fake_data: bool) -> bool:
     return False
 
 
+class _NoProductcomposeError(Exception):
+    """A project listing no productcompose package, so the default must not be cached."""
+
+
+@lru_cache(maxsize=512)
+def _discovered_productcompose_package(obs_project: str) -> str:
+    """Return the productcompose package of a project, raising when none was discovered."""
+    packages = sorted(
+        package
+        for package in osc.core.meta_get_packagelist(config.settings.obs_url, obs_project, expand=True)
+        if package.startswith(PRODUCTCOMPOSE_PACKAGE)
+    )
+    if not packages:
+        raise _NoProductcomposeError(obs_project)
+    if len(packages) > 1:
+        log.warning("Project %s has several productcompose packages %s, using %s", obs_project, packages, packages[0])
+    return packages[0]
+
+
+def productcompose_package(obs_project: str) -> str:
+    """Return the package that carries the productcompose of a project, e.g. `000productcompose-nvidia`.
+
+    Only a discovered package is cached, so a transient OBS error or a project that has not
+    published its package yet is retried instead of keeping the default for the process lifetime.
+    """
+    try:
+        return _discovered_productcompose_package(obs_project)
+    except OSError as e:
+        log.warning("Could not list the packages of %s: %s", obs_project, e)
+    except _NoProductcomposeError:
+        pass
+    return PRODUCTCOMPOSE_PACKAGE
+
+
+def clear_productcompose_package_cache() -> None:
+    """Drop the cached productcompose package discovery."""
+    _discovered_productcompose_package.cache_clear()
+
+
 def get_productcompose_contents(obs_project: str) -> list[str]:
-    """Fetch the contents of every productcompose file of an OBS project."""
-    file_list = osc.core.meta_get_filelist(config.settings.obs_url, obs_project, "000productcompose", expand=True)
+    """Fetch the contents of every productcompose file of a project's productcompose package."""
+    package = productcompose_package(obs_project)
+    file_list = osc.core.meta_get_filelist(config.settings.obs_url, obs_project, package, expand=True)
     pc_files = sorted(f for f in file_list if f.endswith(".productcompose"))
     if len(pc_files) > 1:
         log.info("Merging productcompose files of %s: %s", obs_project, pc_files)
     contents = []
     for pc_file in pc_files:
-        url = osc.core.makeurl(config.settings.obs_url, ["source", obs_project, "000productcompose", pc_file])
+        url = osc.core.makeurl(config.settings.obs_url, ["source", obs_project, package, pc_file])
         contents.append(http_GET(url).read().decode("utf-8"))
     return contents
 
