@@ -5,8 +5,18 @@ merge_queue:
   queue_controls_comment: false
 
 queue_rules:
+  # Without an explicit method a queued PR is merged with merge commits, which
+  # pulls a stale PR base into master; the bot-ng CI then deploys the newest
+  # signed commit it finds within a shallow fetch, possibly that stale base
+  - name: dependencies
+    batch_size: 1
+    queue_conditions:
+      - author=dependabot[bot]
+    merge_method: squash
+    update_method: rebase
   - name: default
     batch_size: 1
+    merge_method: fast-forward
 
 pull_request_rules:
   - name: automatic merge
