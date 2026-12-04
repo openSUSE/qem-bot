@@ -6,8 +6,8 @@ from __future__ import annotations
 
 import os
 import re
-from argparse import Namespace
 from collections import defaultdict
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
@@ -120,7 +120,7 @@ def make_approver(submission: int | str = 0, *, mocker: MockerFixture | None = N
         if isinstance(submission, int) and submission
         else submission
     )
-    args = Namespace(
+    args = SimpleNamespace(
         dry=True,
         token="123",
         all_submissions=False,

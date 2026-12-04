@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: MIT
 """Main OpenQABot logic."""
 
-from argparse import Namespace
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from http import HTTPStatus
 from logging import getLogger
 from os import environ
+from types import SimpleNamespace
 from typing import Any
 
 import requests
@@ -29,7 +29,7 @@ MAX_RESPONSE_CHARS = 500
 class OpenQABot:
     """Main OpenQABot logic."""
 
-    def __init__(self, args: Namespace) -> None:
+    def __init__(self, args: SimpleNamespace) -> None:
         """Initialize the OpenQABot class."""
         log.info("Starting bot schedule")
         self.dry = args.dry
