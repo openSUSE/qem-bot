@@ -16,11 +16,12 @@ updates:
       prefix: "chore"
       include: scope
     groups:
-      all-dependencies:
+      minor-patch:
         patterns:
           - "*"
         update-types:
-          - "major"
+          - "minor"
+          - "patch"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
