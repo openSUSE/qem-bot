@@ -13,11 +13,13 @@ from urllib.error import HTTPError
 from urllib.parse import urljoin, urlparse
 
 import pytest
+import requests
 import responses
 from lxml import etree  # ruff: ignore[typing-only-third-party-import]  # ty: ignore[unresolved-import]
 from responses import GET, matchers
 
 from openqabot.config import settings
+from openqabot.errors import FetchPullRequestsError
 from openqabot.giteasync import GiteaSync
 from openqabot.loader.gitea import (
     add_build_results,
@@ -415,3 +417,17 @@ def test_gitea_sync_with_list_project(args: SimpleNamespace) -> None:
     args.gitea_project = ["products/SLFO", "products/SLFO_Kernel"]
     sync = GiteaSync(args)
     assert sync.gitea_projects == ["products/SLFO", "products/SLFO_Kernel"]
+
+
+def test_gitea_sync_fails_without_updating_dashboard_when_prs_cannot_be_fetched(
+    args: SimpleNamespace, mocker: MockerFixture
+) -> None:
+    mocker.patch(
+        "openqabot.loader.gitea.iter_gitea_items",
+        side_effect=requests.exceptions.ConnectionError("Gitea unreachable"),
+    )
+    mock_sync = mocker.patch("openqabot.giteasync.update_submissions")
+
+    with pytest.raises(FetchPullRequestsError, match="open PRs of products/SLFO from Gitea: Gitea unreachable"):
+        GiteaSync(args)()
+    mock_sync.assert_not_called()
