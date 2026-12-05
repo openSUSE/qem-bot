@@ -303,7 +303,7 @@ def test_handling_unavailable_build_info(mocker: MockerFixture, caplog: pytest.L
 @responses.activate
 @pytest.mark.usefixtures("fake_gitea_api_post_review_comment")
 def test_reviewing_pr() -> None:
-    review_pr({"token": "foo"}, "orga/repo", 42, "accepted", "12345", approve=True)
+    assert review_pr({"token": "foo"}, "orga/repo", 42, "accepted", "12345", approve=True) is True
 
 
 def test_computing_repo_url(mocker: MockerFixture) -> None:
