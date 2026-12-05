@@ -120,8 +120,8 @@ def iter_gitea_items(query: str, token: dict[str, str], host: str | None = None)
         url = response.links.get("next", {}).get("url")
 
 
-def _request_json(method: str, query: str, token: dict[str, str], post_data: JsonType, host: str | None = None) -> None:
-    """Send a JSON request to Gitea API."""
+def _request_json(method: str, query: str, token: dict[str, str], post_data: JsonType, host: str | None = None) -> bool:
+    """Send a JSON request to Gitea API, returning whether Gitea accepted it."""
     host = host or config.settings.gitea_url
     url = f"{host}/api/v1/{query}"
     res = getattr(retried_requests, method.lower())(
@@ -130,16 +130,17 @@ def _request_json(method: str, query: str, token: dict[str, str], post_data: Jso
     check_response(res)
     if not res.ok:
         log.error("Gitea API error: %s to %s failed: %s", method.upper(), url, res.text)
+    return res.ok
 
 
-def post_json(query: str, token: dict[str, str], post_data: JsonType, host: str | None = None) -> None:
-    """Post JSON data to Gitea API."""
-    _request_json("POST", query, token, post_data, host)
+def post_json(query: str, token: dict[str, str], post_data: JsonType, host: str | None = None) -> bool:
+    """Post JSON data to Gitea API, returning whether Gitea accepted it."""
+    return _request_json("POST", query, token, post_data, host)
 
 
-def patch_json(query: str, token: dict[str, str], post_data: JsonType, host: str | None = None) -> None:
-    """Patch JSON data in Gitea API."""
-    _request_json("PATCH", query, token, post_data, host)
+def patch_json(query: str, token: dict[str, str], post_data: JsonType, host: str | None = None) -> bool:
+    """Patch JSON data in Gitea API, returning whether Gitea accepted it."""
+    return _request_json("PATCH", query, token, post_data, host)
 
 
 @lru_cache(maxsize=128)
@@ -321,8 +322,8 @@ def review_pr(  # ruff: ignore[too-many-arguments]
     commit_id: str,
     *,
     approve: bool = True,
-) -> None:
-    """Post a review or comment on a Gitea PR."""
+) -> bool:
+    """Post a review or comment on a Gitea PR, returning whether Gitea accepted it."""
     bot_user = config.settings.git_review_bot_user
     if not bot_user:
         error_msg = "git_review_bot_user is required to post a review or comment"
@@ -330,7 +331,7 @@ def review_pr(  # ruff: ignore[too-many-arguments]
     review_url = comments_url(repo_name, pr_number)
     review_cmd, commit_str = _approval_identifiers(bot_user, commit_id, approve=approve)
     review_data = {"body": f"{review_cmd}\n{msg}\n{commit_str}"}
-    post_json(review_url, token, review_data)
+    return post_json(review_url, token, review_data)
 
 
 def _is_already_approved(token: dict[str, str], repo_name: str, pr_number: int, commit_id: str) -> bool:
@@ -354,16 +355,23 @@ def _is_already_approved(token: dict[str, str], repo_name: str, pr_number: int, 
 
 
 def approve_pr(token: dict[str, str], repo_name: str, pr_number: int, commit_id: str, msg: str) -> bool:
-    """Approve a PR on Gitea using its repository name and commit ID."""
+    """Approve a PR on Gitea using its repository name and commit ID.
+
+    Returns whether the PR is approved for the commit, either already or by the
+    approval comment posted now.
+    """
     try:
         if _is_already_approved(token, repo_name, pr_number, commit_id):
             return True
-        log.info("PR %s approved for commit %s", pr_number, commit_id)
-        review_pr(token, repo_name, pr_number, msg, commit_id, approve=True)
+        posted = review_pr(token, repo_name, pr_number, msg, commit_id, approve=True)
     except Exception:
         log.exception("Gitea API error: Failed to approve PR %s", pr_number)
         return False
 
+    if not posted:
+        log.error("Gitea API error: Failed to approve PR %s", pr_number)
+        return False
+    log.info("PR %s approved for commit %s", pr_number, commit_id)
     return True
 
 

@@ -45,29 +45,15 @@ def mock_get(mocker: MockerFixture, mocked_response: dict[str, str | list]) -> M
     return mocker.patch("openqabot.loader.gitea.retried_requests.get", return_value=mock_response)
 
 
-def test_post_json_on_not_ok_logs_error(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize("method", ["post", "patch"])
+@pytest.mark.parametrize("ok", [True, False])
+def test_request_json_returns_whether_gitea_accepted_it(
+    mocker: MockerFixture, caplog: pytest.LogCaptureFixture, method: str, *, ok: bool
+) -> None:
     caplog.set_level(logging.ERROR, logger="bot.loader.gitea")
-    mocked_post = mocker.Mock()
-    mocked_post.ok = False
-    mocker.patch("openqabot.loader.gitea.retried_requests.post", return_value=mocked_post)
-    gitea.post_json("foo", {}, {}, host="my.host")
-    assert "Gitea API error: POST to my.host/api/v1/foo" in caplog.text
-
-
-def test_patch_json_on_not_ok_logs_error(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.ERROR, logger="bot.loader.gitea")
-    mocked_patch = mocker.Mock()
-    mocked_patch.ok = False
-    mocker.patch("openqabot.loader.gitea.retried_requests.patch", return_value=mocked_patch)
-    gitea.patch_json("foo", {}, {}, host="my.host")
-    assert "Gitea API error: PATCH to my.host/api/v1/foo" in caplog.text
-
-
-def test_patch_json_success(mocker: MockerFixture) -> None:
-    mocked_patch = mocker.Mock()
-    mocked_patch.ok = True
-    mocker.patch("openqabot.loader.gitea.retried_requests.patch", return_value=mocked_patch)
-    gitea.patch_json("foo", {}, {})
+    mocker.patch(f"openqabot.loader.gitea.retried_requests.{method}", return_value=mocker.Mock(ok=ok))
+    assert getattr(gitea, f"{method}_json")("foo", {}, {}, host="my.host") is ok
+    assert (f"Gitea API error: {method.upper()} to my.host/api/v1/foo" in caplog.text) is not ok
 
 
 def test_get_product_version_from_repo_listing_json_error(mocker: MockerFixture) -> None:
@@ -241,7 +227,7 @@ def test_is_build_acceptable_success() -> None:
 
 @pytest.fixture
 def mock_review_pr(mocker: MockerFixture) -> MagicMock:
-    return mocker.patch("openqabot.loader.gitea.review_pr")
+    return mocker.patch("openqabot.loader.gitea.review_pr", return_value=True)
 
 
 @pytest.fixture
