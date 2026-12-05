@@ -30,6 +30,7 @@ from openqabot.loader.qem import (
     post_job,
     update_incident_reason,
     update_job,
+    update_submission,
     update_submissions,
 )
 from openqabot.types.submission_key import SubmissionKey
@@ -549,6 +550,19 @@ def test_update_submissions_unsuccessful_no_text(mock_patch: MagicMock, caplog: 
     assert res == 2
     assert "QEM Dashboard submission sync failed: Status 500" in caplog.text
     assert "QEM Dashboard error response" not in caplog.text
+
+
+@pytest.mark.parametrize(("status_code", "expected"), [(200, 0), (500, 2)])
+def test_update_submission_patches_only_its_record(mock_patch: MagicMock, status_code: int, expected: int) -> None:
+    mock_patch.return_value.status_code = status_code
+    mock_patch.return_value.text = ""
+    record = {"number": 42, "packages": ["dtb-aarch64", "kernel-default", "kernel-syms"]}
+
+    assert update_submission(record) == expected
+    mock_patch.assert_called_once_with(
+        "api/incidents/42", headers=settings.dashboard_token_dict, params={}, json=record
+    )
+    assert record["packages"][0] == "kernel-default"
 
 
 def test_post_job_success(mock_put: MagicMock, caplog: pytest.LogCaptureFixture) -> None:
