@@ -25,6 +25,7 @@ from osc.connection import http_GET
 from osc.core import MultibuildFlavorResolver
 
 from openqabot import config
+from openqabot.errors import FetchPullRequestsError
 from openqabot.loader.fixtures import read_utf8, read_xml
 from openqabot.loader.parentbuild import filter_archs_by_parent_results
 from openqabot.loader.productcompose import ARCHS, get_productcompose_packages_per_arch, safe_fake_project
@@ -272,13 +273,16 @@ def _fetch_all_prs(repo: str, token: dict[str, str]) -> list[PullRequest]:
             for pr_json in iter_gitea_items(f"repos/{repo}/pulls?state=open", token)
             if (pr := PullRequest.from_json(pr_json)) is not None
         ]
-    except (requests.exceptions.RequestException, json.JSONDecodeError):
-        log.exception("Gitea API error: Could not fetch open PRs from %s", repo)
-    return []
+    except (requests.exceptions.RequestException, json.JSONDecodeError) as e:
+        raise FetchPullRequestsError(repo, e) from e
 
 
 def get_open_prs(token: dict[str, str], repo: str, *, number: int | None) -> list[PullRequest]:
-    """Fetch open PRs from a Gitea repository."""
+    """Fetch open PRs from a Gitea repository.
+
+    Raises ``FetchPullRequestsError`` when Gitea cannot be queried, as an empty
+    list would pass for a repository without open PRs.
+    """
     log.debug("Fetching open PRs from '%s'", repo)
     if number is None:
         return _fetch_all_prs(repo, token)
@@ -290,8 +294,8 @@ def _get_single_pr(token: dict[str, str], project: str, number: int) -> list[Pul
         # https://docs.gitea.com/api/1.25/#tag/repository/operation/repolistPullRequests
         if pr := PullRequest.from_json(cast("dict[str, Any]", get_json(f"repos/{project}/pulls/{number}", token))):
             return [pr]
-    except (requests.exceptions.RequestException, json.JSONDecodeError) as ex:
-        log.error("PR %s ignored: %s", SubmissionKey.gitea(project, number), ex, exc_info=True)  # ruff: ignore[logging-exc-info]
+    except (requests.exceptions.RequestException, json.JSONDecodeError) as e:
+        raise FetchPullRequestsError(project, e, number=number) from e
     return []
 
 

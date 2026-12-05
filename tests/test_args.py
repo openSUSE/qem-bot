@@ -476,6 +476,8 @@ def test_command_failure_exits(mocker: MockerFixture, tmp_path: Path, cmd: str |
     """Test that each command correctly exits with 1 when it fails."""
     if cmd == ["advanced", "sub-comment"]:
         mocker.patch("openqabot.args.get_submissions", return_value=[])
+    if cmd == "sync":
+        mocker.patch("openqabot.args.GiteaSync").return_value.return_value = 0
 
     config_file = tmp_path / "trigger.yml"
     config_file.write_text("trigger_config: []")
