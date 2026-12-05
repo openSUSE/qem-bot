@@ -97,6 +97,15 @@ class FetchJobsError(Error):
         )
 
 
+class FetchPullRequestsError(Error):
+    """Raised when fetching pull requests from Gitea fails."""
+
+    def __init__(self, repo: str, cause: Exception, *, number: int | None = None) -> None:
+        """Name the Gitea query that failed so CI logs identify the affected repository."""
+        target = f"open PRs of {repo}" if number is None else f"PR git:{repo}:{number}"
+        super().__init__(f"Failed to fetch {target} from Gitea: {cause}")
+
+
 class PostOpenQAError(Error):
     """Raised when posting a job to openQA fails."""
 

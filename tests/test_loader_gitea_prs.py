@@ -8,6 +8,7 @@ import pytest
 import requests
 from pytest_mock import MockerFixture
 
+from openqabot.errors import FetchPullRequestsError
 from openqabot.loader import gitea
 from openqabot.types.pullrequest import PullRequest
 
@@ -45,24 +46,36 @@ def test_get_open_prs_iter_pages(mocker: MockerFixture) -> None:
     assert [pr.number for pr in res] == [1, 2]
 
 
-def test_get_open_prs_single_request_exception(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
-    mocker.patch("openqabot.loader.gitea.get_json", side_effect=requests.exceptions.RequestException("Request failed"))
-    res = gitea.get_open_prs({}, "my_repo", number=1)
-    assert res == []
-    assert "PR git:my_repo:1 ignored: Request failed" in caplog.text
-
-
-def test_get_open_prs_iter_request_exception(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
-    mocker.patch(
-        "openqabot.loader.gitea.iter_gitea_items", side_effect=requests.exceptions.RequestException("Iter failed")
-    )
-    res = gitea.get_open_prs({}, "repo", number=None)
-    assert res == []
-    assert "Gitea API error: Could not fetch open PRs from repo" in caplog.text
-
-
-def test_get_open_prs_iter_json_exception(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
-    mocker.patch("openqabot.loader.gitea.iter_gitea_items", side_effect=json.JSONDecodeError("JSON error", "doc", 0))
-    res = gitea.get_open_prs({}, "repo", number=None)
-    assert res == []
-    assert "Gitea API error: Could not fetch open PRs from repo" in caplog.text
+@pytest.mark.parametrize(
+    ("number", "failing", "error", "message"),
+    [
+        pytest.param(
+            1,
+            "get_json",
+            requests.exceptions.RequestException("Request failed"),
+            "Failed to fetch PR git:my_repo:1 from Gitea: Request failed",
+            id="single-request-exception",
+        ),
+        pytest.param(
+            None,
+            "iter_gitea_items",
+            requests.exceptions.RequestException("Iter failed"),
+            "Failed to fetch open PRs of my_repo from Gitea: Iter failed",
+            id="iter-request-exception",
+        ),
+        pytest.param(
+            None,
+            "iter_gitea_items",
+            json.JSONDecodeError("JSON error", "doc", 0),
+            "Failed to fetch open PRs of my_repo from Gitea: JSON error",
+            id="iter-json-exception",
+        ),
+    ],
+)
+def test_get_open_prs_raises_on_gitea_errors(
+    mocker: MockerFixture, number: int | None, failing: str, error: Exception, message: str
+) -> None:
+    mocker.patch(f"openqabot.loader.gitea.{failing}", side_effect=error)
+    with pytest.raises(FetchPullRequestsError, match=message) as exc_info:
+        gitea.get_open_prs({}, "my_repo", number=number)
+    assert exc_info.value.__cause__ is error
