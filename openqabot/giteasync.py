@@ -11,7 +11,7 @@ from openqabot.types.pullrequest import PullRequest
 
 from .loader.amqp_listener import AMQPListener
 from .loader.gitea import get_open_prs, get_submissions_from_open_prs, make_submission_from_gitea_pr, make_token_header
-from .loader.qem import update_submissions
+from .loader.qem import update_submission, update_submissions
 
 log = getLogger("bot.giteasync")
 
@@ -78,6 +78,9 @@ class GiteaSync:
             log.info("Dry run: Would update QEM Dashboard data for %d submissions", len(submissions))
             return 0
         log.info("Syncing Gitea PRs to QEM Dashboard: Considering %d submissions", len(submissions))
+        if self.pr_number is not None:
+            # A full sync of just this PR would deactivate all other PRs of its project
+            return max((update_submission(s, retry=self.retry) for s in submissions), default=0)
         return update_submissions(submissions, params={"type": "git"}, retry=self.retry)
 
     def _on_amqp_message(self, message: dict[str, Any], _: str) -> None:
@@ -93,6 +96,6 @@ class GiteaSync:
             )
             log.debug("Submission: %s", submission)
             if submission and not self.dry:
-                log.info("Syncing Gitea PRs #%s to QEM Dashboard", submission["number"])
-                ret = update_submissions([submission], params={"type": "git", "project": pr.project}, retry=self.retry)
-                log.debug("update_submissions returned %d", ret)
+                log.info("Updating PR %s on QEM Dashboard", pr.key)
+                ret = update_submission(submission, retry=self.retry)
+                log.debug("update_submission returned %d", ret)

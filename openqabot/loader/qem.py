@@ -324,18 +324,19 @@ def get_aggregate_results(sub: int, project: str, submission_type: str) -> list[
     return list(chain.from_iterable(all_data))
 
 
-def update_submissions(data: list[dict[str, Any]], **kwargs: Any) -> int:  # ruff: ignore[any-type]
-    """Synchronize submission records with the dashboard."""
-    retry = kwargs.get("retry", 0)
-    query_params = kwargs.get("params", {})
-    for record in data:
-        if packages := record.get("packages"):
-            record["packages"] = sort_packages(packages)
+def _sort_record_packages(record: dict[str, Any]) -> None:
+    if packages := record.get("packages"):
+        record["packages"] = sort_packages(packages)
+
+
+def _patch_submissions(
+    route: str, data: list[dict[str, Any]] | dict[str, Any], query_params: dict[str, Any], retry: int
+) -> int:
     while retry >= 0:
         retry -= 1
         try:
             ret = dashboard.patch(
-                "api/incidents", headers=config_module.settings.dashboard_token_dict, params=query_params, json=data
+                route, headers=config_module.settings.dashboard_token_dict, params=query_params, json=data
             )
         except requests.exceptions.RequestException:
             log.exception("QEM Dashboard API request failed")
@@ -350,6 +351,24 @@ def update_submissions(data: list[dict[str, Any]], **kwargs: Any) -> int:  # ruf
             continue
         return 0
     return 2
+
+
+def update_submissions(data: list[dict[str, Any]], **kwargs: Any) -> int:  # ruff: ignore[any-type]
+    """Synchronize submission records with the dashboard.
+
+    The dashboard deactivates every submission of the synced types that is
+    missing from ``data``, Gitea PRs only within the projects present in
+    ``data``. Use ``update_submission`` to update a single submission instead.
+    """
+    for record in data:
+        _sort_record_packages(record)
+    return _patch_submissions("api/incidents", data, kwargs.get("params", {}), kwargs.get("retry", 0))
+
+
+def update_submission(record: dict[str, Any], *, retry: int = 0) -> int:
+    """Update a single submission record on the dashboard, leaving all other submissions untouched."""
+    _sort_record_packages(record)
+    return _patch_submissions(f"api/incidents/{record['number']}", record, {}, retry)
 
 
 def post_job(data: dict[str, Any]) -> None:

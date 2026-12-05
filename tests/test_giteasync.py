@@ -357,6 +357,26 @@ def test_gitea_sync_skips_initial_on_request(
     run_gitea_sync(mocker, caplog, args)
 
 
+@pytest.mark.parametrize(("pr_number", "full_sync"), [(None, True), (124, False)])
+def test_gitea_sync_updates_a_single_pr_without_a_full_sync(
+    args: SimpleNamespace, mocker: MockerFixture, pr_number: int | None, *, full_sync: bool
+) -> None:
+    args.pr_number = pr_number
+    mock_subm = {"number": 124, "packages": ["foo"]}
+    mocker.patch("openqabot.giteasync.get_open_prs", return_value=[mocker.Mock()])
+    mocker.patch("openqabot.giteasync.get_submissions_from_open_prs", return_value=[mock_subm])
+    mock_update = mocker.patch("openqabot.giteasync.update_submission", return_value=0)
+    mock_sync = mocker.patch("openqabot.giteasync.update_submissions", return_value=0)
+
+    assert GiteaSync(args)() == 0
+    if full_sync:
+        mock_sync.assert_called_once_with([mock_subm], params={"type": "git"}, retry=args.retry)
+        mock_update.assert_not_called()
+    else:
+        mock_update.assert_called_once_with(mock_subm, retry=args.retry)
+        mock_sync.assert_not_called()
+
+
 def test_gitea_sync_amqp(args: SimpleNamespace, mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
     args.skip_initial_sync = True
     args.amqp = True
@@ -365,17 +385,17 @@ def test_gitea_sync_amqp(args: SimpleNamespace, mocker: MockerFixture, caplog: p
 
     mock_subm = {"number": 42, "packages": ["foo"]}
     mocker.patch("openqabot.giteasync.make_submission_from_gitea_pr", return_value=mock_subm)
-    mock_update = mocker.patch("openqabot.giteasync.update_submissions", return_value=0)
+    mock_update = mocker.patch("openqabot.giteasync.update_submission", return_value=0)
+    mock_sync = mocker.patch("openqabot.giteasync.update_submissions")
     sync = GiteaSync(args)
     message = {
         "action": "opened",
         "pull_request": {"id": 42, "number": 123, "base": {"repo": {"full_name": "products/SLFO"}}},
     }
-    # check successful code path
+    # check successful code path, a single PR must not be synced as the whole project
     sync._on_amqp_message(message, "suse.src.*.pull_request.opened")  # ruff: ignore[private-member-access]
-    mock_update.assert_called_once_with(
-        [mock_subm], params={"type": "git", "project": "products/SLFO"}, retry=args.retry
-    )
+    mock_update.assert_called_once_with(mock_subm, retry=args.retry)
+    mock_sync.assert_not_called()
     mock_update.reset_mock()
 
     # check dry run
