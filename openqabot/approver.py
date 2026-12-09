@@ -220,6 +220,10 @@ class Approver:
             subreqs = get_submissions_approver()
 
         overall_result = True
+        # osc caches its config parser non-atomically: load it before the workers
+        # can reach osc via Commenter or approve, or a racing thread sees it empty
+        if self.comment or not self.dry:
+            osc.conf.get_config(override_apiurl=config.settings.obs_url)
         with ThreadPoolExecutor(max_workers=config.settings.max_workers) as executor:
             approvable_flags = list(executor.map(self.approvable, subreqs))
 
@@ -233,7 +237,6 @@ class Approver:
             for sub in submissions_to_approve:
                 log.info("Dry run: Would approve %s:%s", sub.type, sub.sub)
         else:
-            osc.conf.get_config(override_apiurl=config.settings.obs_url)
             with ThreadPoolExecutor(max_workers=config.settings.max_workers) as executor:
                 for result in executor.map(self.approve, submissions_to_approve):
                     overall_result &= result

@@ -142,6 +142,38 @@ def test_no_comment_suppresses_commenting(mocker: MockerFixture) -> None:
 @responses.activate
 @with_fake_qem("NoResultsError isn't raised")
 @pytest.mark.usefixtures("fake_single_submission_mocks")
+def test_osc_config_loaded_before_commenting_workers(mocker: MockerFixture) -> None:
+    def mock_get_json(url: str, **_kwargs: Any) -> Any:
+        return [{"submission_settings": int(url.rsplit("/", maxsplit=1)[-1]), "job_id": 100001, "status": "failed"}]
+
+    calls: list[str] = []
+    mocker.patch("openqabot.approver.dashboard.get_json", side_effect=mock_get_json)
+    mocker.patch("openqabot.openqa.OpenQAInterface.get_job_comments", return_value=[])
+    get_config = mocker.patch("osc.conf.get_config", side_effect=lambda **_kw: calls.append("get_config"))
+    mocker.patch("openqabot.commenter.Commenter.comment_on_submission", side_effect=lambda *_a: calls.append("comment"))
+    approver(submission=1, comment=True)
+    get_config.assert_called_once_with(override_apiurl=settings.obs_url)
+    assert calls[0] == "get_config"
+    assert "comment" in calls
+
+
+@responses.activate
+@with_fake_qem("NoResultsError isn't raised")
+@pytest.mark.usefixtures("fake_single_submission_mocks")
+def test_dry_run_without_comment_skips_osc_config(mocker: MockerFixture) -> None:
+    def mock_get_json(url: str, **_kwargs: Any) -> Any:
+        return [{"submission_settings": int(url.rsplit("/", maxsplit=1)[-1]), "job_id": 100001, "status": "failed"}]
+
+    mocker.patch("openqabot.approver.dashboard.get_json", side_effect=mock_get_json)
+    mocker.patch("openqabot.openqa.OpenQAInterface.get_job_comments", return_value=[])
+    get_config = mocker.patch("osc.conf.get_config")
+    approver(submission=1)
+    get_config.assert_not_called()
+
+
+@responses.activate
+@with_fake_qem("NoResultsError isn't raised")
+@pytest.mark.usefixtures("fake_single_submission_mocks")
 def test_single_submission_passed_is_approved(caplog: pytest.LogCaptureFixture, mocker: MockerFixture) -> None:
     caplog.set_level(logging.DEBUG, logger="bot.approver")
 
