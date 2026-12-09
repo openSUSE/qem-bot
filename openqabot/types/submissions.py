@@ -180,6 +180,9 @@ class Submissions(BaseConf):
         f_channel = Repos(channel.product, channel.version, arch, channel.product_version)
         return [f_channel] if f_channel in sub.channels else []
 
+    def _channels_serving_product_repo(self, channels: list[Repos]) -> list[Repos]:
+        return [c for c in channels if repourl.channel_serves_product_repo(c, self.product_repo)]
+
     def _is_invalid_status(self, sub: Submission, arch: str, flavor: str) -> bool:
         if not sub.ongoing:
             log.debug("Submission %s skipped (%s, %s): closed/approved/review no longer requested", sub, arch, flavor)
@@ -356,7 +359,7 @@ class Submissions(BaseConf):
         matches = {
             issue: matched
             for issue, channel in ctx.data.get("issues", {}).items()
-            if (matched := self.get_matching_channels(ctx.sub, channel, ctx.arch))
+            if (matched := self._channels_serving_product_repo(self.get_matching_channels(ctx.sub, channel, ctx.arch)))
         }
         if self.should_skip(ctx, cfg, matches):
             return None

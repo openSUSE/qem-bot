@@ -190,3 +190,29 @@ def test_repo_listing_retries_an_unreadable_project(mocker: MockerFixture) -> No
     assert repourl.repo_listing("project", "repo") == ("SLES-16.1-x86_64",)
 
     assert mock_get.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("repo", "product_repo", "published", "expected"),
+    [
+        (Repos("SUSE:SLFO", "1.3:PullRequest:11023:SLES", "aarch64"), ["SLES"], {"SLES"}, True),
+        (Repos("SUSE:SLFO", "1.3:PullRequest:11023:SLES-NVIDIA", "aarch64"), ["SLES"], {"SLES-NVIDIA"}, False),
+        (Repos("SUSE:SLFO", "1.3:PullRequest:11023:SLES", "aarch64"), "SLES-NVIDIA", {"SLES", "SLES-HA"}, False),
+        (Repos("SUSE:SLFO", "1.3:PullRequest:11023:SLES-NVIDIA", "aarch64"), ["SLES-NVIDIA"], {"SLES-NVIDIA"}, True),
+        (Repos("SUSE:SLFO", "1.3:PullRequest:11023:SLES-NVIDIA", "aarch64"), ["SLES"], set(), True),
+        (Repos("SUSE:SLFO", "1.3:PullRequest:11023:SL-Micro-6.1", "x86_64"), ["SL-Micro"], {"SL-Micro"}, True),
+        (Repos("SUSE:SLFO", "1.3:PullRequest:11023:SLES-NVIDIA", "aarch64"), None, {"SLES-NVIDIA"}, True),
+        (Repos("SLE-Module-Basesystem", "15-SP7", "x86_64"), ["SLES"], set(), True),
+    ],
+)
+def test_channel_serves_product_repo(
+    mocker: MockerFixture,
+    repo: Repos,
+    product_repo: list[str] | str | None,
+    published: set[str],
+    *,
+    expected: bool,
+) -> None:
+    mocker.patch.object(repourl, "published_products", return_value=frozenset(published))
+
+    assert repourl.channel_serves_product_repo(repo, product_repo) is expected

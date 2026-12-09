@@ -140,6 +140,17 @@ def product_names_for_channel(repo: Repos, product_repo: list[str] | str | None)
     return [own]
 
 
+def channel_serves_product_repo(repo: Repos, product_repo: list[str] | str | None) -> bool:
+    """Check whether a channel's subproject publishes one of the configured products.
+
+    A codestream issue like `SLFO:1.3` matches the channels of every subproject of a PR, e.g. `SLES`
+    and `SLES-NVIDIA`, but a job configured for `product_repo: [SLES]` must not read the
+    `SLES-NVIDIA` repo and vice versa. Without a configured `product_repo` every channel serves.
+    """
+    configured = [product_repo] if isinstance(product_repo, str) else list(product_repo or [])
+    return not configured or not set(configured).isdisjoint(product_names_for_channel(repo, product_repo))
+
+
 def compute_repo_url_for_job_setting(
     base: str,
     repo: Repos,
