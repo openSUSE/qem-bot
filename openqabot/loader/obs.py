@@ -7,6 +7,7 @@ Emits the channels and packages a submission builds; knows nothing about a forge
 
 from __future__ import annotations
 
+import functools
 import re
 import urllib.error
 from concurrent import futures
@@ -33,6 +34,8 @@ from openqabot.types.channels.slfo import get_product_name, get_product_name_and
 from openqabot.types.submission_key import SubmissionKey
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from lxml import etree  # ty: ignore[unresolved-import]
 
 log = getLogger("bot.loader.obs")
@@ -271,8 +274,8 @@ def _get_project_results(obs_project: str, *, fake_data: bool) -> list[etree._El
 
 def _fetch_obs_url_data(
     url: str,
-    submission: dict[str, Any],
     *,
+    packages: list[str],
     fake_data: bool,
 ) -> _ProjectBuildResults | None:
     """Fetch the build results of the OBS project behind a submission URL, None for an unrelated URL."""
@@ -280,7 +283,7 @@ def _fetch_obs_url_data(
         return None
     obs_project = project_match.group(1)
     log.debug("Checking OBS project %s", obs_project)
-    relevant_archs = determine_relevant_archs(obs_project, packages=submission["packages"], fake_data=fake_data)
+    relevant_archs = determine_relevant_archs(obs_project, packages=packages, fake_data=fake_data)
 
     if (project_results := _get_project_results(obs_project, fake_data=fake_data)) is None:
         return _ProjectBuildResults(obs_project, relevant_archs, [], unreadable=True)
@@ -290,11 +293,11 @@ def _fetch_obs_url_data(
 def _process_fetched_data(
     submission: dict[str, Any],
     results: BuildResults,
-    futs: list[futures.Future[_ProjectBuildResults | None]],
+    fetched: Iterable[_ProjectBuildResults | None],
 ) -> None:
     """Fold the fetched build results into the submission, in the calling thread only."""
-    for fut in futures.as_completed(futs):
-        if (project_results := fut.result()) is None:
+    for project_results in fetched:
+        if project_results is None:
             continue
 
         if project_results.unreadable:
@@ -335,11 +338,15 @@ def _update_submission_from_results(submission: dict[str, Any], results: BuildRe
 
 
 def add_build_results(submission: dict[str, Any], obs_urls: list[str], *, fake_data: bool) -> None:
-    """Aggregate build results from multiple OBS URLs into a submission."""
+    """Aggregate build results from multiple OBS URLs into a submission.
+
+    Hands the workers a copy of `submission["packages"]` and keeps their results in
+    URL order, so a submission whose channels disagree still folds deterministically.
+    """
     results = BuildResults()
+    fetch = functools.partial(_fetch_obs_url_data, packages=list(submission["packages"]), fake_data=fake_data)
 
     with futures.ThreadPoolExecutor(max_workers=config.settings.max_workers) as executor:
-        futs = [executor.submit(_fetch_obs_url_data, url, submission, fake_data=fake_data) for url in obs_urls]
-        _process_fetched_data(submission, results, futs)
+        _process_fetched_data(submission, results, executor.map(fetch, obs_urls))
 
     _update_submission_from_results(submission, results)
