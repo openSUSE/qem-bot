@@ -47,6 +47,9 @@ class Commenter:
         """Run the commenting process."""
         log.info("Starting to comment SMELT incidents in OBS")
 
+        # osc caches its config parser non-atomically: load it before the workers
+        # can reach osc or a racing thread sees it empty
+        osc.conf.get_config(override_apiurl=config.settings.obs_url)
         with ThreadPoolExecutor(max_workers=config.settings.max_workers) as executor:
             futures = [executor.submit(self.comment_on_submission, sub) for sub in self.submissions]
             for future in as_completed(futures):
@@ -115,7 +118,11 @@ class Commenter:
     ) -> None:
         """Comment on an OBS request."""
         obs_url = obs_url or config.settings.obs_url
-        osc.conf.get_config(override_apiurl=obs_url)
+        # Rebinding osc's global config is safe only on the calling thread: the
+        # default URL is configured before the workers start, so a worker keeps
+        # its read of the global config undisturbed
+        if obs_url != config.settings.obs_url:
+            osc.conf.get_config(override_apiurl=obs_url)
         commentapi = self.commentapi if obs_url == config.settings.obs_url else CommentAPI(obs_url)
         bot_name = "openqa"
         info: dict[str, Any] = {"state": state}
