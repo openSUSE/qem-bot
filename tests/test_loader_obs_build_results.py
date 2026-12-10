@@ -3,6 +3,7 @@
 """Test OBS build results."""
 
 import logging
+import time
 import urllib.error
 from io import BytesIO
 from typing import Any, cast
@@ -33,7 +34,41 @@ def test_is_build_result_relevant_repo_mismatch(mocker: MockerFixture) -> None:
 
 
 def test_add_build_results_url_mismatch_just_passes() -> None:
-    obs.add_build_results({}, ["http://nomatch.com"], fake_data=True)
+    obs.add_build_results({"packages": []}, ["http://nomatch.com"], fake_data=True)
+
+
+def test_add_build_results_folds_in_url_order(mocker: MockerFixture) -> None:
+    """A slow first URL decides scminfo: results fold in submit order, not completion order."""
+    mocker.patch("openqabot.config.settings.obs_repo_type", None)
+    mocker.patch("openqabot.loader.obs.add_channel_for_build_result", return_value="chan")
+    mocker.patch("openqabot.loader.obs.determine_relevant_archs", return_value=None)
+
+    def get_project_results(obs_project: str, *, fake_data: bool) -> list[etree._Element]:
+        del fake_data
+        if obs_project == "first":
+            time.sleep(0.05)
+        return [etree.fromstring(f"<result project='{obs_project}'><scminfo>{obs_project}</scminfo></result>")]
+
+    mocker.patch("openqabot.loader.obs._get_project_results", side_effect=get_project_results)
+    submission: dict[str, Any] = {"packages": [], "project": "owner/repo", "number": 1}
+    urls = ["http://obs/project/show/first", "http://obs/project/show/second"]
+    obs.add_build_results(submission, urls, fake_data=False)
+    assert submission["scminfo"] == "first"
+
+
+def test_add_build_results_hands_workers_a_package_copy(mocker: MockerFixture) -> None:
+    """Workers read a copy, so no worker holds a reference into the submission being folded."""
+    seen: list[list[str]] = []
+
+    def fetch(url: str, *, packages: list[str], fake_data: bool) -> None:
+        del url, fake_data
+        seen.append(packages)
+
+    mocker.patch("openqabot.loader.obs._fetch_obs_url_data", side_effect=fetch)
+    packages = ["kernel-default"]
+    obs.add_build_results({"packages": packages}, ["http://obs/project/show/proj"], fake_data=False)
+    assert seen == [["kernel-default"]]
+    assert seen[0] is not packages
 
 
 def test_add_build_results_http_error(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
