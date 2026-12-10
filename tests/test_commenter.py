@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from openqabot import config
 from openqabot.commenter import Commenter
 from openqabot.errors import EmptyCommentError, NoResultsError
 from openqabot.types.increment import BuildIdentifier
@@ -149,11 +150,11 @@ def test_commenter_call_failed_jobs(
     mock_osc_comment.assert_called_once_with(mock_smelt_sub, mocker.ANY, "failed")
 
 
-@pytest.mark.usefixtures("commenter_setup")
 def test_commenter_call_passed_jobs(
     mocker: MockerFixture,
     mock_args: Namespace,
     mock_smelt_sub: MagicMock,
+    commenter_setup: dict[str, MagicMock],
 ) -> None:
     mocker.patch(
         "openqabot.commenter.get_submission_results",
@@ -165,6 +166,7 @@ def test_commenter_call_passed_jobs(
     c = Commenter(mock_args, submissions=[mock_smelt_sub])
     assert c() == 0
     mock_osc_comment.assert_called_once_with(mock_smelt_sub, mocker.ANY, "passed")
+    commenter_setup["get_config"].assert_called_once_with(override_apiurl=config.settings.obs_url)
 
 
 @pytest.mark.usefixtures("commenter_setup")
@@ -226,6 +228,22 @@ def test_osc_comment_on_request_uses_custom_obs_url(
 
     commenter_setup["get_config"].assert_called_once_with(override_apiurl=custom_url)
     commenter_setup["comment_api"].assert_called_with(custom_url)
+
+
+@pytest.mark.usefixtures("commenter_setup")
+def test_osc_comment_on_request_keeps_default_osc_config(
+    mock_args: Namespace,
+    make_comment_api: Callable,
+    commenter_setup: dict[str, MagicMock],
+) -> None:
+    """The default OBS URL is configured before the workers, never rebound from a worker thread."""
+    commenter_setup["comment_api"].return_value = make_comment_api(comment_find_results=[(None, None), (None, None)])
+
+    c = Commenter(mock_args, submissions=[])
+    c.osc_comment_on_request("123", "Test message", "passed")
+
+    commenter_setup["get_config"].assert_not_called()
+    commenter_setup["comment_api"].assert_called_with(config.settings.obs_url)
 
 
 @pytest.mark.usefixtures("commenter_setup")

@@ -7,8 +7,10 @@ Emits the channels and packages a submission builds; knows nothing about a forge
 
 from __future__ import annotations
 
+import functools
 import re
 import urllib.error
+from concurrent import futures
 from dataclasses import dataclass, field
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, cast
@@ -32,6 +34,8 @@ from openqabot.types.channels.slfo import get_product_name, get_product_name_and
 from openqabot.types.submission_key import SubmissionKey
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from lxml import etree  # ty: ignore[unresolved-import]
 
 log = getLogger("bot.loader.obs")
@@ -246,45 +250,67 @@ def is_build_result_relevant(res: etree._Element, relevant_archs: set[str] | Non
     return arch == "local" or relevant_archs is None or arch in relevant_archs
 
 
-def _get_project_results(obs_project: str, *, fake_data: bool, results: BuildResults) -> list[etree._Element]:
-    """Fetch build results for an OBS project."""
+@dataclass(frozen=True)
+class _ProjectBuildResults:
+    """Build results of one OBS project, gathered on a worker thread."""
+
+    project: str
+    archs: set[str] | None
+    results: list[etree._Element]
+    unreadable: bool = False
+
+
+def _get_project_results(obs_project: str, *, fake_data: bool) -> list[etree._Element] | None:
+    """Fetch the build results of an OBS project, None when OBS does not answer with them."""
     build_info_url = osc.core.makeurl(config.settings.obs_url, ["build", obs_project, "_result"])
     if fake_data:
         return read_xml("build-results-124-" + obs_project).getroot().findall("result")
     try:
         return osc.util.xml.xml_parse(http_GET(build_info_url)).getroot().findall("result")
     except urllib.error.HTTPError:
-        results.unavailable.add(obs_project)
         log.info("Build results for project %s unreadable, skipping: %s", obs_project, build_info_url)
-        return []
+        return None
 
 
-def _process_obs_url(
+def _fetch_obs_url_data(
     url: str,
-    submission: dict[str, Any],
     *,
+    packages: list[str],
     fake_data: bool,
-    results: BuildResults,
-) -> None:
-    """Process an OBS URL and update submission build results."""
+) -> _ProjectBuildResults | None:
+    """Fetch the build results of the OBS project behind a submission URL, None for an unrelated URL."""
     if not (project_match := OBS_PROJECT_SHOW_REGEX.search(url)):
-        return
+        return None
     obs_project = project_match.group(1)
     log.debug("Checking OBS project %s", obs_project)
-    relevant_archs = determine_relevant_archs(obs_project, packages=submission["packages"], fake_data=fake_data)
+    relevant_archs = determine_relevant_archs(obs_project, packages=packages, fake_data=fake_data)
 
-    for res in _get_project_results(obs_project, fake_data=fake_data, results=results):
-        if is_build_result_relevant(res, relevant_archs):
-            add_build_result(submission, res, results)
+    if (project_results := _get_project_results(obs_project, fake_data=fake_data)) is None:
+        return _ProjectBuildResults(obs_project, relevant_archs, [], unreadable=True)
+    return _ProjectBuildResults(obs_project, relevant_archs, project_results)
 
 
-def add_build_results(submission: dict[str, Any], obs_urls: list[str], *, fake_data: bool) -> None:
-    """Aggregate build results from multiple OBS URLs into a submission."""
-    results = BuildResults()
+def _process_fetched_data(
+    submission: dict[str, Any],
+    results: BuildResults,
+    fetched: Iterable[_ProjectBuildResults | None],
+) -> None:
+    """Fold the fetched build results into the submission, in the calling thread only."""
+    for project_results in fetched:
+        if project_results is None:
+            continue
 
-    for url in obs_urls:
-        _process_obs_url(url, submission, fake_data=fake_data, results=results)
+        if project_results.unreadable:
+            results.unavailable.add(project_results.project)
+            continue
 
+        for res in project_results.results:
+            if is_build_result_relevant(res, project_results.archs):
+                add_build_result(submission, res, results)
+
+
+def _update_submission_from_results(submission: dict[str, Any], results: BuildResults) -> None:
+    """Update submission dictionary with aggregated build results."""
     if results.unpublished:
         log.info(
             "PR %s: Some repos not published yet: %s",
@@ -309,3 +335,18 @@ def add_build_results(submission: dict[str, Any], obs_urls: list[str], *, fake_d
         "all" in config.settings.obs_products_set,
     ) == (1, False):
         submission["scminfo"] = submission.get("scminfo_" + next(iter(config.settings.obs_products_set)), "")
+
+
+def add_build_results(submission: dict[str, Any], obs_urls: list[str], *, fake_data: bool) -> None:
+    """Aggregate build results from multiple OBS URLs into a submission.
+
+    Hands the workers a copy of `submission["packages"]` and keeps their results in
+    URL order, so a submission whose channels disagree still folds deterministically.
+    """
+    results = BuildResults()
+    fetch = functools.partial(_fetch_obs_url_data, packages=list(submission["packages"]), fake_data=fake_data)
+
+    with futures.ThreadPoolExecutor(max_workers=config.settings.max_workers) as executor:
+        _process_fetched_data(submission, results, executor.map(fetch, obs_urls))
+
+    _update_submission_from_results(submission, results)
