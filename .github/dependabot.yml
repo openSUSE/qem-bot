@@ -19,6 +19,12 @@ updates:
       minor-patch:
         patterns:
           - "*"
+        # 0.x tools: "minor" bumps routinely break CI (new lint rules,
+        # changed CLI output), so keep them in their own PRs.
+        exclude-patterns:
+          - "ruff"
+          - "ty"
+          - "typer"
         update-types:
           - "minor"
           - "patch"
