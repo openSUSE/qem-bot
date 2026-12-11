@@ -32,9 +32,9 @@ def get_default_obs_url() -> str:
     return "https://api.suse.de"
 
 
-def load_osc_config() -> None:
-    """Load the osc config for the configured OBS instance."""
-    osc.conf.get_config(override_apiurl=settings.obs_url)
+def load_osc_config(obs_url: str | None = None) -> None:
+    """Load the osc config for the given OBS instance, defaulting to the configured one."""
+    osc.conf.get_config(override_apiurl=obs_url or settings.obs_url)
 
 
 class Settings(BaseSettings):
