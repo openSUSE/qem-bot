@@ -139,7 +139,10 @@ def testhandle_approval_dry(caplog: pytest.LogCaptureFixture, mocker: MockerFixt
         settings={},
         additional_builds=[],
     )
-    with patch("osc.conf.get_config"), patch("openqabot.config.settings.obs_url", "https://api.suse.de"):
+    with (
+        patch("osc.conf.get_config") as mock_get_config,
+        patch("openqabot.config.settings.obs_url", "https://api.suse.de"),
+    ):
         approver = IncrementApprover(args)
         req = mocker.Mock(spec=osc.core.Request)
         req.reqid = 123
@@ -154,7 +157,9 @@ def testhandle_approval_dry(caplog: pytest.LogCaptureFixture, mocker: MockerFixt
         )
         mock_osc_change = mocker.patch("osc.core.change_review_state")
 
+        mock_get_config.reset_mock()
         approver.handle_approval(status)
+        mock_get_config.assert_not_called()
         mock_osc_change.assert_not_called()
         assert (
             "Approving OBS request https://build.suse.de/request/show/123: All 1 openQA jobs have passed/softfailed"
@@ -202,6 +207,38 @@ def testhandle_approval_no_jobs_safeguard(caplog: pytest.LogCaptureFixture, mock
     approver.handle_approval(status)
     assert "No openQA jobs were found/checked for this request." in caplog.text
     assert "Not approving OBS request https://build.suse.de/request/show/123 for the following reasons:" in caplog.text
+
+
+def testhandle_approval_reloads_osc_config_for_status_obs_url(
+    caplog: pytest.LogCaptureFixture, mocker: MockerFixture
+) -> None:
+    """The request's obs_url, not settings.obs_url, must reach the osc config."""
+    approver = prepare_approver(caplog)
+    mock_get_config = mocker.patch("osc.conf.get_config")
+    req = mocker.Mock(spec=osc.core.Request)
+    req.reqid = 123
+    custom_url = "https://api.custom.obs"
+    status = ApprovalStatus(
+        req,
+        ok_jobs=set(),
+        reasons_to_disapprove=[],
+        processed_jobs=set(),
+        builds=set(),
+        jobs=[],
+        obs_url=custom_url,
+    )
+
+    approver.handle_approval(status)
+    mock_get_config.assert_called_once_with(override_apiurl=custom_url)
+
+
+def test_init_loads_osc_config_for_configured_obs_url(caplog: pytest.LogCaptureFixture, mocker: MockerFixture) -> None:
+    """The constructor calls the osc config loader without an override."""
+    mock_load = mocker.patch("openqabot.config.load_osc_config")
+
+    prepare_approver(caplog)
+
+    mock_load.assert_called_once_with()
 
 
 @responses.activate

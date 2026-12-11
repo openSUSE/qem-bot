@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from openqabot.commenter import Commenter
+from openqabot.config import settings
 from openqabot.errors import EmptyCommentError, NoResultsError
 from openqabot.types.increment import BuildIdentifier
 from openqabot.types.pullrequest import OBSCommentable
@@ -70,6 +71,7 @@ def mock_smelt_sub() -> MagicMock:
     sub = MagicMock(spec=Submission)
     sub.id = 1
     sub.type = "smelt"
+    sub.is_gitea = False
     sub.project = "SUSE:Maintenance:1"
     sub.rr = 274060
     sub.revisions = None
@@ -82,6 +84,7 @@ def mock_git_sub() -> MagicMock:
     sub = MagicMock(spec=Submission)
     sub.id = 123
     sub.type = "git"
+    sub.is_gitea = True
     sub.project = "owner/repo"
     sub.url = "https://src.suse.de/owner/repo/pulls/123"
     sub.__str__ = MagicMock(return_value="git:123")
@@ -91,7 +94,7 @@ def mock_git_sub() -> MagicMock:
 @pytest.fixture
 def commenter_setup(mocker: MockerFixture) -> dict[str, MagicMock]:
     mock_client = mocker.patch("openqabot.commenter.OpenQAInterface")
-    mock_get_config = mocker.patch("openqabot.commenter.osc.conf.get_config")
+    mock_get_config = mocker.patch("osc.conf.get_config")
     mock_comment_api = mocker.patch("openqabot.commenter.CommentAPI")
     mock_gitea = mocker.patch("openqabot.commenter.gitea")
     mocker.patch(
@@ -217,15 +220,63 @@ def test_osc_comment_on_request_uses_custom_obs_url(
     make_comment_api: Callable,
     commenter_setup: dict[str, MagicMock],
 ) -> None:
-    """A custom obs_url must be used for both the osc config and the CommentAPI, not the global default."""
+    """Custom obs_url must reach the CommentAPI, not the global default."""
     custom_url = "https://api.custom.obs"
     commenter_setup["comment_api"].return_value = make_comment_api(comment_find_results=[(None, None), (None, None)])
 
     c = Commenter(mock_args, submissions=[])
     c.osc_comment_on_request("123", "Test message", "passed", obs_url=custom_url)
 
-    commenter_setup["get_config"].assert_called_once_with(override_apiurl=custom_url)
     commenter_setup["comment_api"].assert_called_with(custom_url)
+    commenter_setup["get_config"].assert_not_called()
+
+
+@pytest.mark.usefixtures("commenter_setup")
+def test_osc_comment_default_obs_url_skips_osc_config_reload(
+    mock_args: Namespace,
+    mock_smelt_sub: MagicMock,
+    make_comment_api: Callable,
+    commenter_setup: dict[str, MagicMock],
+) -> None:
+    """Commenting the default instance must not reload the osc config."""
+    commenter_setup["comment_api"].return_value = make_comment_api(comment_find_results=[(None, None), (None, None)])
+
+    c = Commenter(mock_args, submissions=[])
+    c.osc_comment(mock_smelt_sub, "Test message", "passed")
+
+    commenter_setup["get_config"].assert_not_called()
+
+
+@pytest.mark.usefixtures("commenter_setup")
+def test_call_loads_osc_config_once(
+    mocker: MockerFixture,
+    mock_args: Namespace,
+    mock_smelt_sub: MagicMock,
+    commenter_setup: dict[str, MagicMock],
+) -> None:
+    """The standalone comment flow loads the osc config once, not once per submission."""
+    mocker.patch.object(Commenter, "comment_on_submission")
+
+    c = Commenter(mock_args, submissions=[mock_smelt_sub, mock_smelt_sub])
+    assert c() == 0
+
+    commenter_setup["get_config"].assert_called_once_with(override_apiurl=settings.obs_url)
+
+
+@pytest.mark.usefixtures("commenter_setup")
+def test_call_git_only_submissions_skip_osc_config(
+    mocker: MockerFixture,
+    mock_args: Namespace,
+    mock_git_sub: MagicMock,
+    commenter_setup: dict[str, MagicMock],
+) -> None:
+    """A Gitea-only comment run must not require the osc config."""
+    mocker.patch.object(Commenter, "comment_on_submission")
+
+    c = Commenter(mock_args, submissions=[mock_git_sub])
+    assert c() == 0
+
+    commenter_setup["get_config"].assert_not_called()
 
 
 @pytest.mark.usefixtures("commenter_setup")

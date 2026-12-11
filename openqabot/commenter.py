@@ -9,8 +9,6 @@ from pprint import pformat
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
-import osc.conf
-
 from openqabot import config
 from openqabot.errors import EmptyCommentError, NoResultsError
 
@@ -45,6 +43,10 @@ class Commenter:
     def __call__(self) -> int:
         """Run the commenting process."""
         log.info("Starting to comment SMELT incidents in OBS")
+        # settings.obs_url defaults to the oscrc apiurl, so osc may be loaded for
+        # another instance here; osc_comment_on_request trusts a preloaded config
+        if any(not sub.is_gitea for sub in self.submissions):
+            config.load_osc_config()
 
         for sub in self.submissions:
             self.comment_on_submission(sub)
@@ -110,9 +112,13 @@ class Commenter:
         revisions: dict[str, Any] | None = None,
         obs_url: str | None = None,
     ) -> None:
-        """Comment on an OBS request."""
+        """Comment on an OBS request.
+
+        ``osc.conf.get_config`` reassigns its global config before filling it, so a
+        reload must not run concurrently with this call: the caller loads it for
+        ``obs_url`` once (``config.load_osc_config``).
+        """
         obs_url = obs_url or config.settings.obs_url
-        osc.conf.get_config(override_apiurl=obs_url)
         commentapi = self.commentapi if obs_url == config.settings.obs_url else CommentAPI(obs_url)
         bot_name = "openqa"
         info: dict[str, Any] = {"state": state}

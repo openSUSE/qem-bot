@@ -97,7 +97,6 @@ class GiteaTrigger:
         self.comment: bool = getattr(args, "comment", False)
         self.commenter: Commenter = Commenter(args, submissions=[])
         self.repodiff: RepoDiff = RepoDiff(args)
-        config.load_osc_config()
 
     def is_openqa_triggering_needed(self, matched_iso: IsoMatch, trigger_config: TriggerConfig) -> bool:
         """Check if certain build was already triggered in openQA.

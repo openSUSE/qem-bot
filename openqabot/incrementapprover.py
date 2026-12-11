@@ -76,6 +76,8 @@ class IncrementApprover:
         self.comment = getattr(args, "comment", False)
 
         self.commenter = Commenter(args, submissions=[])
+        # __call__ looks the request up via osc.core before handle_approval, which
+        # then reloads for the instance that hosts the request it comments on
         config.load_osc_config()
 
     def check_unique_jobid_request_pair(self, jobids: list[int], request: osc.core.Request) -> None:
@@ -212,6 +214,10 @@ class IncrementApprover:
 
     def handle_approval(self, approval_status: ApprovalStatus) -> int:
         """Process approval or disapproval based on job results."""
+        # this approver runs sequentially; its thread pool only fetches openQA results,
+        # so loading per request cannot race an osc request in flight
+        if self.comment or not self.args.dry:
+            config.load_osc_config(approval_status.obs_url)
         reasons_to_disapprove = approval_status.reasons_to_disapprove
         reqid = approval_status.request.reqid
         id_msg = f"OBS request {config.settings.obs_web_url}/request/show/{reqid}"

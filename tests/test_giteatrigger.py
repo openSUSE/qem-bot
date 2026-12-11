@@ -73,7 +73,6 @@ def trigger(
     mocker.patch("openqabot.giteatrigger.OpenQAInterface")
     mocker.patch("openqabot.giteatrigger.Commenter")
 
-    mocker.patch("osc.conf.get_config")
     mocker.patch("openqabot.loader.gitea.make_token_header", return_value={"Authorization": "token x"})
 
     return GiteaTrigger(mock_args)
