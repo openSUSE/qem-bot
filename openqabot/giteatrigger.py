@@ -11,7 +11,6 @@ from typing import Any, cast
 
 import requests
 from openqa_client.exceptions import RequestError
-from osc import conf
 
 from openqabot import config
 from openqabot.errors import NoResultsError
@@ -98,7 +97,7 @@ class GiteaTrigger:
         self.comment: bool = getattr(args, "comment", False)
         self.commenter: Commenter = Commenter(args, submissions=[])
         self.repodiff: RepoDiff = RepoDiff(args)
-        conf.get_config(override_apiurl=config.settings.obs_url)
+        config.load_osc_config()
 
     def is_openqa_triggering_needed(self, matched_iso: IsoMatch, trigger_config: TriggerConfig) -> bool:
         """Check if certain build was already triggered in openQA.

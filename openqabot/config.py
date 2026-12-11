@@ -32,6 +32,11 @@ def get_default_obs_url() -> str:
     return "https://api.suse.de"
 
 
+def load_osc_config() -> None:
+    """Load the osc config for the configured OBS instance."""
+    osc.conf.get_config(override_apiurl=settings.obs_url)
+
+
 class Settings(BaseSettings):
     """Configuration settings managed by Pydantic."""
 

@@ -16,7 +16,6 @@ from operator import itemgetter
 from pprint import pformat
 from typing import TYPE_CHECKING, Any, cast
 
-import osc.conf
 import osc.core
 
 from openqabot import config
@@ -77,7 +76,7 @@ class IncrementApprover:
         self.comment = getattr(args, "comment", False)
 
         self.commenter = Commenter(args, submissions=[])
-        osc.conf.get_config(override_apiurl=config.settings.obs_url)
+        config.load_osc_config()
 
     def check_unique_jobid_request_pair(self, jobids: list[int], request: osc.core.Request) -> None:
         """Check if certain openQA job was already used to verify certain request ID.

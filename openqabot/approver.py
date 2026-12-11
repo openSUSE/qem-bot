@@ -16,7 +16,6 @@ from logging import getLogger
 from typing import TYPE_CHECKING, Any
 from urllib.error import HTTPError
 
-import osc.conf
 import requests
 from openqa_client.exceptions import RequestError
 
@@ -223,7 +222,7 @@ class Approver:
         # osc caches its config parser non-atomically: load it before the workers
         # can reach osc via Commenter or approve, or a racing thread sees it empty
         if self.comment or not self.dry:
-            osc.conf.get_config(override_apiurl=config.settings.obs_url)
+            config.load_osc_config()
         with ThreadPoolExecutor(max_workers=config.settings.max_workers) as executor:
             approvable_flags = list(executor.map(self.approvable, subreqs))
 

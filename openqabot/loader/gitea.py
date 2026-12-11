@@ -14,7 +14,6 @@ from http import HTTPStatus
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, cast
 
-import osc.conf
 import requests
 from lxml import etree  # ty: ignore[unresolved-import]
 
@@ -553,7 +552,7 @@ def get_submissions_from_open_prs(
     submissions = []
 
     # configure osc to be able to request build info from OBS
-    osc.conf.get_config(override_apiurl=config.settings.obs_url)
+    config.load_osc_config()
 
     with futures.ThreadPoolExecutor(max_workers=config.settings.max_workers) as executor:
         future_sub = [
