@@ -23,6 +23,8 @@ from openqabot.errors import FetchPullRequestsError
 from openqabot.giteasync import GiteaSync
 from openqabot.loader.fixtures import read_utf8, read_xml
 from openqabot.loader.gitea import (
+    EvaluatedPR,
+    SkipReason,
     add_packages_from_files,
     read_json_file,
     review_pr,
@@ -31,6 +33,7 @@ from openqabot.loader.obs import add_build_results
 from openqabot.loader.repourl import compute_repo_url_for_job_setting
 from openqabot.types.channels import Repos
 from openqabot.types.channels.slfo import get_product_name, get_product_name_and_version_from_scmsync
+from openqabot.types.pullrequest import PullRequest
 
 if TYPE_CHECKING:
     from pytest_mock import MockerFixture
@@ -359,7 +362,11 @@ def test_gitea_sync_updates_a_single_pr_without_a_full_sync(
     args.pr_number = pr_number
     mock_subm = {"number": 124, "packages": ["foo"]}
     mocker.patch("openqabot.giteasync.get_open_prs", return_value=[mocker.Mock()])
-    mocker.patch("openqabot.giteasync.get_submissions_from_open_prs", return_value=[mock_subm])
+    mocker.patch(
+        "openqabot.giteasync.get_submissions_from_open_prs",
+        return_value=[EvaluatedPR(_gitea_amqp_pr(), submission=mock_subm)],
+    )
+    mocker.patch("openqabot.giteasync.update_skipped_warnings")
     mock_update = mocker.patch("openqabot.giteasync.update_submission", return_value=0)
     mock_sync = mocker.patch("openqabot.giteasync.update_submissions", return_value=0)
 
@@ -372,6 +379,17 @@ def test_gitea_sync_updates_a_single_pr_without_a_full_sync(
         mock_sync.assert_not_called()
 
 
+def _gitea_amqp_pr() -> PullRequest:
+    pr = PullRequest.from_json({
+        "number": 123,
+        "state": "open",
+        "url": "https://src.suse.de/owner/repo/pulls/123",
+        "base": {"repo": {"full_name": "products/SLFO", "name": "SLFO"}},
+    })
+    assert pr is not None
+    return pr
+
+
 def test_gitea_sync_amqp(args: SimpleNamespace, mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
     args.skip_initial_sync = True
     args.amqp = True
@@ -379,9 +397,11 @@ def test_gitea_sync_amqp(args: SimpleNamespace, mocker: MockerFixture, caplog: p
     run_gitea_sync(mocker, caplog, args)
 
     mock_subm = {"number": 42, "packages": ["foo"]}
-    mocker.patch("openqabot.giteasync.make_submission_from_gitea_pr", return_value=mock_subm)
+    evaluated = EvaluatedPR(_gitea_amqp_pr(), submission=mock_subm)
+    mocker.patch("openqabot.giteasync.make_submission_from_gitea_pr", return_value=evaluated)
     mock_update = mocker.patch("openqabot.giteasync.update_submission", return_value=0)
     mock_sync = mocker.patch("openqabot.giteasync.update_submissions")
+    mock_notify = mocker.patch("openqabot.giteasync.update_skipped_warnings")
     sync = GiteaSync(args)
     message = {
         "action": "opened",
@@ -391,7 +411,9 @@ def test_gitea_sync_amqp(args: SimpleNamespace, mocker: MockerFixture, caplog: p
     sync._on_amqp_message(message, "suse.src.*.pull_request.opened")  # ruff: ignore[private-member-access]
     mock_update.assert_called_once_with(mock_subm, retry=args.retry)
     mock_sync.assert_not_called()
+    mock_notify.assert_called_once_with([evaluated], sync.gitea_token, dry=False)
     mock_update.reset_mock()
+    mock_notify.reset_mock()
 
     # check dry run
     args.dry = True
@@ -403,6 +425,30 @@ def test_gitea_sync_amqp(args: SimpleNamespace, mocker: MockerFixture, caplog: p
         {"action": "opened", "pull_request": {"id": 42, "number": 123, "base": {"repo": {"full_name": "wrong/repo"}}}},
         "suse.src.*.pull_request.opened",
     )
+    mock_update.assert_not_called()
+
+
+def test_gitea_sync_amqp_warns_about_skipped_pr(
+    args: SimpleNamespace, mocker: MockerFixture, caplog: pytest.LogCaptureFixture
+) -> None:
+    args.skip_initial_sync = True
+    args.amqp = True
+    mocker.patch("openqabot.giteasync.AMQPListener")
+    run_gitea_sync(mocker, caplog, args)
+
+    evaluated = EvaluatedPR(_gitea_amqp_pr(), skipped=SkipReason("No packages found"))
+    mocker.patch("openqabot.giteasync.make_submission_from_gitea_pr", return_value=evaluated)
+    mock_notify = mocker.patch("openqabot.giteasync.update_skipped_warnings")
+    mock_update = mocker.patch("openqabot.giteasync.update_submissions")
+    sync = GiteaSync(args)
+
+    message = {
+        "action": "opened",
+        "pull_request": {"id": 42, "number": 123, "base": {"repo": {"full_name": "products/SLFO"}}},
+    }
+    sync._on_amqp_message(message, "suse.src.*.pull_request.opened")  # ruff: ignore[private-member-access]
+
+    mock_notify.assert_called_once_with([evaluated], sync.gitea_token, dry=False)
     mock_update.assert_not_called()
 
 
