@@ -53,8 +53,36 @@ Feel free to add issues in github or send pull requests.
 * Run `make tidy` before committing changes to format code according to our
   standards. Preferably also run other tests as described in the subsequent
   section.
-* As a SUSE colleague consider signing commits which we consider to use for
-  automatic deployments within SUSE.
+* As a SUSE colleague consider signing commits with a GPG key, as automatic
+  deployments within SUSE only use signed commits. SUSE's internal
+  deployment ([qa-maintenance/bot-ng](https://gitlab.suse.de/qa-maintenance/bot-ng))
+  checks out the latest master commit whose signature
+  [git-sha-verify](https://gitlab.suse.de/qe/git-sha-verify) accepts; it trusts
+  the GPG keys SUSE colleagues upload to gitlab.suse.de, while forge
+  signatures such as GitHub's web-flow key are not trusted there and skipping
+  unverified commits is intentional. It keys on the committer address and
+  nothing else: it fetches a key only for an address containing `suse` and
+  treats the local part as the gitlab.suse.de username, so commit with your
+  SUSE address instead of a private one. Consequences for merges:
+  * Rebase- and squash-merge recreate commits without a trusted signature, so
+    such PRs do not deploy on bot-ng until a signed commit lands on master.
+    GitHub's web UI offers no fast-forward merge, so leave a signed PR to
+    mergify's `automatic merge` rule, which fast-forwards and keeps the
+    commits intact, instead of merging it by hand. The `merge-fast` label
+    fast-forwards too, but it skips the two required approvals and the
+    open-changes-requested gate. Do not label a signed PR `rebase-requested`:
+    mergify's rebase re-creates the commits without a trusted signature, same
+    as a rebase merge. A signed PR that must be rebased (conflict, stale base)
+    is rebased locally with `git rebase -S` and force-pushed, which re-signs
+    every commit.
+  * Dependabot PRs are squash-merged by the rules in `.mergify.yml` and a
+    pure bump needs no approval, so every dependency bump stalls bot-ng
+    until a member adds a signing commit.
+  * External contributors' commits are not verified there even when signed
+    with their own keys, because no key is fetched for their address: after
+    their PR merges, the deployment keeps running the latest verified commit
+    until a member adds an empty signed commit, e.g. `chore: sign current
+    state after <sha>`.
 
 If this is too much hassle for you feel free to provide incomplete pull requests
 for consideration or create an issue with a code change proposal.

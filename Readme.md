@@ -123,6 +123,11 @@ This script is *not* a service that is running constantly at some host. So the
 https://gitlab.suse.de/qa-maintenance/bot-ng/-/blob/master/Readme.md for the
 SUSE-internal CI setup.
 
+SUSE's internal deployment only deploys signed commits, so unsigned and
+externally signed merges leave it behind. See
+[doc/development.md](doc/development.md#rules-for-commits) for the signing and
+merge rules.
+
 ## Misc
 
 **Token** is required, but if it isn't used https://openqa.suse.de or is invoked with
