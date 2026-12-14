@@ -16,6 +16,7 @@ from openqabot.types.increment import BuildInfo
 from .helpers import (
     format_increment_url,
     obs_product_table_url,
+    obs_product_table_url_for,
     prepare_approver,
 )
 
@@ -57,6 +58,37 @@ def test_no_approval_if_one_of_two_configs_has_no_builds(
     assert "Not approving OBS request https://build.suse.de/request/show/42 for the following reasons:" in caplog.text
     assert "No builds found for config sle (no settings) in OBS:PROJECT:TEST" in caplog.text
     assert "All 1 openQA jobs have passed/softfailed" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        pytest.param(404, "<html><body>Not Found</body></html>", id="http-error"),
+        pytest.param(200, "<html><body>Maintenance</body></html>", id="not-json"),
+        pytest.param(200, "", id="empty"),
+    ],
+)
+@responses.activate
+def test_unreadable_build_listing_skips_only_affected_project(
+    caplog: pytest.LogCaptureFixture, status: int, body: str
+) -> None:
+    responses.add(GET, obs_product_table_url, status=status, body=body, content_type="text/html")
+    responses.add(GET, obs_product_table_url_for("OBS:/PROJECT:/TEST2"), json={"data": []})
+    approver = prepare_approver(caplog)
+    other = IncrementConfig(
+        distri="sle",
+        version="16.0",
+        flavor="Online-Increments",
+        project_base="OBS:PROJECT",
+        build_project_suffix="TEST2",
+        build_listing_sub_path="product",
+        build_regex=approver.config[0].build_regex,
+        product_regex=".*",
+    )
+    approver.config.append(other)
+    assert approver() >= 1
+    assert "Skipping 1 increment config(s) for OBS:PROJECT:TEST: Could not read build listing" in caplog.text
+    assert "No builds found for config sle (no settings) in OBS:PROJECT:TEST2" in caplog.text
 
 
 def testload_build_info_no_match(caplog: pytest.LogCaptureFixture, mocker: MockerFixture) -> None:

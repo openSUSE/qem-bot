@@ -17,6 +17,7 @@ from pprint import pformat
 from typing import TYPE_CHECKING, Any, cast
 
 import osc.core
+import requests
 
 from openqabot import config
 from openqabot.config import OBSOLETE_PARAMS
@@ -577,11 +578,20 @@ class IncrementApprover:
 
         for configs in grouped_configs.values():
             rep_config = configs[0]
-            build_infos = load_build_info(
-                rep_config,
-                rep_config.build_regex,
-                self.get_regex_match,
-            )
+            try:
+                build_infos = load_build_info(
+                    rep_config,
+                    rep_config.build_regex,
+                    self.get_regex_match,
+                )
+            except requests.exceptions.RequestException:
+                log.exception(
+                    "Skipping %d increment config(s) for %s: Could not read build listing",
+                    len(configs),
+                    rep_config.build_project(),
+                )
+                error_count += len(configs)
+                continue
             resolved_obs_url = rep_config.obs_url or config.settings.obs_url
             request = find_request_on_obs(self.args, rep_config.build_project(), obs_url=resolved_obs_url)
             for config_inc in configs:

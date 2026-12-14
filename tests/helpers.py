@@ -37,9 +37,11 @@ class ReviewState(NamedTuple):
     by_group: str
 
 
-obs_product_table_url = (
-    f"{settings.obs_download_url}/OBS:/PROJECT:/TEST/product/?{urlencode(get_obs_filter_params(BUILD_REGEX))}"
-)
+def obs_product_table_url_for(project_path: str) -> str:
+    return f"{settings.obs_download_url}/{project_path}/product/?{urlencode(get_obs_filter_params(BUILD_REGEX))}"
+
+
+obs_product_table_url = obs_product_table_url_for("OBS:/PROJECT:/TEST")
 
 
 @dataclass

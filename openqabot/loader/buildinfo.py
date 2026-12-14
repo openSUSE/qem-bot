@@ -32,7 +32,9 @@ def load_build_info(
     url = f"{build_project_url}/{sub_path}/"
     params = get_obs_filter_params(build_regex)
     log.debug("Checking for '%s' files on %s with params %s", build_regex, url, params)
-    rows = retried_requests.get(url, params=params).json().get("data", [])
+    response = retried_requests.get(url, params=params)
+    response.raise_for_status()
+    rows = response.json().get("data", [])
 
     def get_build_info_from_row(row: dict[str, Any]) -> BuildInfo | None:
         name = row.get("name", "")
