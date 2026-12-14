@@ -40,7 +40,7 @@ qem-bot = "openqabot.main:main"
 dev = [
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
-    "pytest-env==1.8.8",
+    "pytest-env==1.9.0",
     "pytest-xdist==3.8.0",
     "pyupgrade==3.22.0",
     "coverage==7.18.0",
