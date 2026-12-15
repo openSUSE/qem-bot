@@ -144,6 +144,40 @@ def test_is_build_acceptable_fail(caplog: pytest.LogCaptureFixture) -> None:
     assert "Skipping PR git:owner/repo:123: Not all packages succeeded or published" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("failed_or_unpublished_packages", "unreadable_projects", "expected_log"),
+    [
+        pytest.param(
+            ["proj", "pkg1"],
+            {"proj"},
+            "Skipping PR git:owner/repo:123: Not all packages succeeded or published",
+            id="real-failure-names-no-unreadable-project",
+        ),
+        pytest.param(
+            ["proj"],
+            {"proj"},
+            "Skipping PR git:owner/repo:123: Build results of proj unreadable",
+            id="unreadable-project-is-not-a-build-failure",
+        ),
+    ],
+)
+def test_is_build_acceptable_logs_unreadable_projects(
+    caplog: pytest.LogCaptureFixture,
+    failed_or_unpublished_packages: list[str],
+    unreadable_projects: set[str],
+    expected_log: str,
+) -> None:
+    caplog.set_level(logging.INFO, logger="bot.loader.gitea")
+    incident = {
+        "project": "owner/repo",
+        "failed_or_unpublished_packages": failed_or_unpublished_packages,
+        "successful_packages": ["pkg2"],
+    }
+
+    assert not gitea.is_build_acceptable_and_log_if_not(incident, 123, unreadable_projects=unreadable_projects)
+    assert expected_log in caplog.text
+
+
 def test_is_build_acceptable_success() -> None:
     incident = {"project": "owner/repo", "failed_or_unpublished_packages": [], "successful_packages": ["pkg1"]}
     assert gitea.is_build_acceptable_and_log_if_not(incident, 123)

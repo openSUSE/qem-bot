@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from openqabot.osclib.comments import add_marker, marker_of
 
-from .gitea import EvaluatedPR, comment_url, comments_url, patch_json, post_json
+from .gitea import EvaluatedPR, SkipState, comment_url, comments_url, patch_json, post_json
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -67,12 +67,12 @@ def _update_skipped_warning(evaluated: EvaluatedPR, token: dict[str, str], *, dr
     """Set or clear the skip warning of a PR in the openQA comment that belongs to it."""
     skipped = evaluated.skipped
     if skipped is None and evaluated.submission is None:
-        # No submission and no reason means the PR was not evaluated, e.g. for a missing
-        # review, so its sync state did not change since the last run.
+        # No submission and no reason means reading the PR failed, so its sync state is unknown
+        # and did not change since the last run.
         return
     reason = skipped.reason if skipped is not None else None
     if (target := _find_openqa_comment(evaluated.comments)) is None:
-        if skipped is not None and not skipped.transient:
+        if skipped is not None and skipped.state is SkipState.BLOCKED:
             _add_skipped_warning_comment(evaluated.pr, skipped.reason, token, dry=dry)
         return
 

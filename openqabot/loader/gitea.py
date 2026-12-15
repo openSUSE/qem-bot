@@ -10,6 +10,7 @@ import sys
 from collections import Counter
 from concurrent import futures
 from dataclasses import dataclass, field
+from enum import Enum, auto
 from functools import lru_cache
 from http import HTTPStatus
 from logging import getLogger
@@ -28,11 +29,23 @@ from openqabot.types.submission_key import SubmissionKey
 from openqabot.utils import retry10_gitea as retried_requests
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Collection, Iterator
 
 JsonType = dict[str, Any] | list[Any]
 
 log = getLogger("bot.loader.gitea")
+
+
+class SkipState(Enum):
+    """How a skip reason relates to the life of a pull request.
+
+    Only ``BLOCKED`` creates a comment on a PR that has none; ``PENDING`` and
+    ``EXCLUDED`` only rewrite the openQA comment the PR already carries.
+    """
+
+    PENDING = auto()  # resolves on its own, e.g. while builds run
+    BLOCKED = auto()  # needs a change before the PR can be synced
+    EXCLUDED = auto()  # left out of the sync on purpose
 
 
 @dataclass(frozen=True)
@@ -40,7 +53,7 @@ class SkipReason:
     """Why a Gitea PR yields no dashboard submission."""
 
     reason: str
-    transient: bool = False
+    state: SkipState = SkipState.BLOCKED
 
 
 @dataclass(frozen=True)
@@ -375,24 +388,27 @@ def add_comments_and_referenced_build_results(
     comments: list[Any],
     *,
     fake_data: bool,
-) -> None:
-    """Find and process build result URLs from bot comments on a PR."""
+) -> set[str]:
+    """Find and process build result URLs from bot comments on a PR.
+
+    Return the OBS projects whose build results could not be read.
+    """
     bot_comments = [
         comment for comment in comments if comment["user"]["username"] == config.settings.git_obs_staging_bot_user
     ]
     if not bot_comments:
-        return
+        return set()
 
     obs_urls = {url for comment in bot_comments for url in URL_FINDALL_REGEX.findall(comment["body"])}
 
     if obs_urls:
-        add_build_results(submission, sorted(obs_urls), fake_data=fake_data)
-    else:
-        log.warning(
-            "PR %s: No OBS URLs found in comments from %s",
-            SubmissionKey.from_submission_dict(submission),
-            config.settings.git_obs_staging_bot_user,
-        )
+        return add_build_results(submission, sorted(obs_urls), fake_data=fake_data)
+    log.warning(
+        "PR %s: No OBS URLs found in comments from %s",
+        SubmissionKey.from_submission_dict(submission),
+        config.settings.git_obs_staging_bot_user,
+    )
+    return set()
 
 
 def add_packages_from_patchinfo(
@@ -429,18 +445,40 @@ def add_packages_from_files(
             add_packages_from_patchinfo(submission, token, raw_url, fake_data=fake_data)
 
 
-def is_build_acceptable_and_log_if_not(submission: dict[str, Any], number: int) -> bool:
-    """Check if all packages in a submission have been built and published successfully."""
+def _log_unreadable(key: SubmissionKey, unreadable: Collection[str]) -> None:
+    """Name the OBS projects whose build results could not be read."""
+    log.info("Skipping PR %s: Build results of %s unreadable", key, ", ".join(sorted(unreadable)))
+
+
+def _real_failures(submission: dict[str, Any], unreadable: set[str]) -> set[str]:
+    """Return the failed or unpublished packages, without the projects that were unreadable."""
+    failed: set[str] = set(submission.get("failed_or_unpublished_packages") or ())
+    return failed - unreadable
+
+
+def is_build_acceptable_and_log_if_not(
+    submission: dict[str, Any], number: int, *, unreadable_projects: Collection[str] = ()
+) -> bool:
+    """Check that every package is published and that every build result could be read."""
     key = SubmissionKey.gitea(submission["project"], number)
-    failed_or_unpublished_packages = len(submission["failed_or_unpublished_packages"])
-    if failed_or_unpublished_packages > 0:
+    unreadable = set(unreadable_projects)
+    if _real_failures(submission, unreadable):
         log.info("Skipping PR %s: Not all packages succeeded or published", key)
         return False
+    if unreadable:
+        _log_unreadable(key, unreadable)
+        return False
     if len(submission["successful_packages"]) < 1:
-        info = "Skipping PR %s: No packages have been built/published (there are %i failed/unpublished packages)"
-        log.info(info, key, failed_or_unpublished_packages)
+        log.info("Skipping PR %s: No packages have been built/published", key)
         return False
     return True
+
+
+def _fetch_comments(project: str, number: int, token: dict[str, str], *, fake_data: bool) -> list[Any]:
+    """Fetch the comments of one PR, the only source of a previous skip warning."""
+    if fake_data:
+        return read_json_file_list("comments-124") if number == 124 else []  # ruff: ignore[magic-value-comparison]
+    return list(iter_gitea_items(comments_url(project, number), token))
 
 
 def _fetch_details(
@@ -450,13 +488,13 @@ def _fetch_details(
         if number == 124:  # ruff: ignore[magic-value-comparison]
             return (
                 read_json_file_list("reviews-124"),
-                read_json_file_list("comments-124"),
+                _fetch_comments(project, number, token, fake_data=fake_data),
                 read_json_file_list("files-124"),
             )
         return [], [], []
     return (
         list(iter_gitea_items(reviews_url(project, number), token)),
-        list(iter_gitea_items(comments_url(project, number), token)),
+        _fetch_comments(project, number, token, fake_data=fake_data),
         list(iter_gitea_items(changed_files_url(project, number), token)),
     )
 
@@ -485,26 +523,42 @@ def _init_submission_dict(pr: PullRequest) -> dict[str, Any]:
     }
 
 
+def _excluded(pr: PullRequest, comments: list[Any], reason: str) -> EvaluatedPR:
+    """Return a PR that is left out of the dashboard sync on purpose."""
+    return EvaluatedPR(pr, comments, skipped=SkipReason(reason, SkipState.EXCLUDED))
+
+
 def _skip_reason(
     submission: dict[str, Any],
     number: int,
     *,
     only_successful_builds: bool,
+    unreadable_projects: Collection[str] = (),
 ) -> SkipReason | None:
     """Return what keeps the submission off the dashboard, or None when it can be synced."""
+    key = SubmissionKey.gitea(submission["project"], number)
+    unreadable = set(unreadable_projects)
     if not submission["channels"]:
-        log.info(
-            "PR %s skipped: No channels found (check OBS_REPO_TYPE, currently '%s')",
-            SubmissionKey.gitea(submission["project"], number),
-            config.settings.obs_repo_type,
-        )
-    elif not only_successful_builds or is_build_acceptable_and_log_if_not(submission, number):
+        if unreadable:
+            _log_unreadable(key, unreadable)
+        else:
+            log.info(
+                "PR %s skipped: No channels found (check OBS_REPO_TYPE, currently '%s')",
+                key,
+                config.settings.obs_repo_type,
+            )
+    elif not only_successful_builds or is_build_acceptable_and_log_if_not(
+        submission, number, unreadable_projects=unreadable
+    ):
         return None
-    if only_successful_builds and submission.get("failed_or_unpublished_packages"):
+    failed = _real_failures(submission, unreadable)
+    if only_successful_builds and failed:
         return SkipReason("At least one package of this submission is not built and published successfully.")
+    if only_successful_builds and unreadable:
+        return SkipReason("qem-bot could not read the OBS build results of this pull request.", SkipState.PENDING)
     if not submission["channels"]:
-        return SkipReason("qem-bot found no published build results for this pull request yet.", transient=True)
-    return SkipReason("No package of this submission is built and published yet.", transient=True)
+        return SkipReason("qem-bot found no published build results for this pull request yet.", SkipState.PENDING)
+    return SkipReason("No package of this submission is built and published yet.", SkipState.PENDING)
 
 
 def _build_submission_record(
@@ -517,14 +571,19 @@ def _build_submission_record(
 ) -> EvaluatedPR:
     if pr.is_qe_excluded:
         log.info("PR %s skipped: Labeled %s", pr.key, NO_QE_LABEL)
-        return EvaluatedPR(pr)
+        reason = f"This pull request is labeled {NO_QE_LABEL}, so it is excluded from the QEM Dashboard sync."
+        return _excluded(pr, _fetch_comments(pr.project, pr.number, token, fake_data=fake_data), reason)
 
     submission = _init_submission_dict(pr)
     reviews, comments, files = _fetch_details(pr.project, pr.number, token, fake_data=fake_data)
 
     if add_reviews(submission, reviews) < 1 and only_requested_prs:
         log.info("PR %s skipped: No reviews by %s", pr.key, config.settings.obs_group)
-        return EvaluatedPR(pr, comments)
+        reason = (
+            f"No review by {config.settings.obs_group} is requested or active, "
+            "so this pull request is excluded from the QEM Dashboard sync."
+        )
+        return _excluded(pr, comments, reason)
 
     add_packages_from_files(submission, token, files, fake_data=fake_data)
 
@@ -533,9 +592,11 @@ def _build_submission_record(
         msg = "No patchinfo found in this pull request, so it is not treated as a maintenance submission."
         return EvaluatedPR(pr, comments, skipped=SkipReason(msg))
 
-    add_comments_and_referenced_build_results(submission, comments, fake_data=fake_data)
+    unreadable = add_comments_and_referenced_build_results(submission, comments, fake_data=fake_data)
 
-    if reason := _skip_reason(submission, pr.number, only_successful_builds=only_successful_builds):
+    if reason := _skip_reason(
+        submission, pr.number, only_successful_builds=only_successful_builds, unreadable_projects=unreadable
+    ):
         return EvaluatedPR(pr, comments, skipped=reason)
 
     submission["priority"], submission["emu"] = get_gitea_update_data(pr.project, pr.number)
