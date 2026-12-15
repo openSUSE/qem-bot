@@ -272,10 +272,7 @@ def test_sync_with_codestream_repo(
 def test_sync_without_results(mocker: MockerFixture, caplog: pytest.LogCaptureFixture, args: SimpleNamespace) -> None:
     args.allow_build_failures = False
     run_gitea_sync(mocker, caplog, args, no_build_results=True)
-    m = (
-        "Skipping PR git:products/SLFO:124: "
-        "No packages have been built/published (there are 0 failed/unpublished packages)"
-    )
+    m = "Skipping PR git:products/SLFO:124: No packages have been built/published"
     assert m in caplog.messages
 
 

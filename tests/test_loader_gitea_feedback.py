@@ -13,7 +13,7 @@ from openqabot.loader import gitea, gitea_feedback
 from openqabot.types.pullrequest import PullRequest
 
 OPENQA_MARKER = "<!-- openqa state=passed -->"
-WARNING = "⚠️ **This pull request is currently not synchronized to the QEM Dashboard:**\n> No packages found"
+WARNING_TITLE = "**This pull request is currently not synchronized to the QEM Dashboard:**"
 SYNCHRONIZED = gitea_feedback.SYNCHRONIZED_TEXT
 
 
@@ -28,35 +28,58 @@ def _gitea_pr() -> PullRequest:
     return pr
 
 
+EXCLUDED_REASON = "No review by qam-openqa is requested or active, so the pull request is excluded from the sync."
+
+
+def _warning(reason: str) -> str:
+    return f"⚠️ {WARNING_TITLE}\n> {reason}"
+
+
+WARNING = _warning("No packages found")
+
+
 @pytest.mark.parametrize(
-    ("comments", "reason", "dry", "expected", "transient", "submission"),
+    ("comments", "reason", "dry", "expected", "state", "submission"),
     [
-        pytest.param([], None, False, None, False, True, id="recovered-pr-without-comment-is-left-alone"),
-        pytest.param([], "No packages found", True, None, False, False, id="dry-run-comments-nothing"),
+        pytest.param(
+            [], None, False, None, gitea.SkipState.BLOCKED, True, id="recovered-pr-without-comment-is-left-alone"
+        ),
+        pytest.param(
+            [], "No packages found", True, None, gitea.SkipState.BLOCKED, False, id="dry-run-comments-nothing"
+        ),
         pytest.param(
             [],
             "No packages found",
             False,
             None,
-            True,
+            gitea.SkipState.PENDING,
             False,
-            id="transient-skip-without-comment-is-left-alone",
+            id="pending-skip-without-comment-is-left-alone",
         ),
         pytest.param(
             [],
             "No packages found",
             False,
             ("post", "repos/owner/repo/issues/123/comments", f"<!-- openqa -->\n\n{WARNING}\n"),
-            False,
+            gitea.SkipState.BLOCKED,
             False,
             id="skipped-pr-without-comment-is-commented",
+        ),
+        pytest.param(
+            [],
+            EXCLUDED_REASON,
+            False,
+            None,
+            gitea.SkipState.EXCLUDED,
+            False,
+            id="excluded-pr-without-comment-is-not-commented",
         ),
         pytest.param(
             [{"id": 1, "body": "<!-- qam state=passed -->\n\nSome comment"}],
             "No packages found",
             False,
             ("post", "repos/owner/repo/issues/123/comments", f"<!-- openqa -->\n\n{WARNING}\n"),
-            False,
+            gitea.SkipState.BLOCKED,
             False,
             id="comment-of-another-bot-is-not-patched",
         ),
@@ -65,7 +88,7 @@ def _gitea_pr() -> PullRequest:
             "No packages found",
             False,
             ("post", "repos/owner/repo/issues/123/comments", f"<!-- openqa -->\n\n{WARNING}\n"),
-            False,
+            gitea.SkipState.BLOCKED,
             False,
             id="comment-without-marker-is-not-patched",
         ),
@@ -74,7 +97,7 @@ def _gitea_pr() -> PullRequest:
             "No packages found",
             False,
             None,
-            False,
+            gitea.SkipState.BLOCKED,
             False,
             id="identical-warning-is-not-patched-again",
         ),
@@ -83,7 +106,7 @@ def _gitea_pr() -> PullRequest:
             None,
             False,
             None,
-            False,
+            gitea.SkipState.BLOCKED,
             True,
             id="recovered-pr-without-warning-is-not-patched",
         ),
@@ -92,7 +115,7 @@ def _gitea_pr() -> PullRequest:
             None,
             False,
             None,
-            False,
+            gitea.SkipState.BLOCKED,
             True,
             id="marker-only-comment-is-not-patched-when-nothing-was-removed",
         ),
@@ -101,7 +124,7 @@ def _gitea_pr() -> PullRequest:
             "No packages found",
             True,
             None,
-            False,
+            gitea.SkipState.BLOCKED,
             False,
             id="dry-run-patches-nothing",
         ),
@@ -110,7 +133,7 @@ def _gitea_pr() -> PullRequest:
             "No packages found",
             False,
             ("patch", "repos/owner/repo/issues/comments/1", f"{OPENQA_MARKER}\n\n{WARNING}\n\nSome comment\n"),
-            False,
+            gitea.SkipState.BLOCKED,
             False,
             id="warning-prepended-before-comment-text",
         ),
@@ -119,16 +142,16 @@ def _gitea_pr() -> PullRequest:
             "No packages found",
             False,
             ("patch", "repos/owner/repo/issues/comments/1", f"{OPENQA_MARKER}\n\n{WARNING}\n\nSome comment\n"),
-            True,
+            gitea.SkipState.PENDING,
             False,
-            id="transient-warning-is-added-to-existing-comment",
+            id="pending-warning-is-added-to-existing-comment",
         ),
         pytest.param(
             [{"id": 1, "body": f"{OPENQA_MARKER}\n\n{WARNING}\n\nSome comment"}],
             None,
             False,
             ("patch", "repos/owner/repo/issues/comments/1", f"{OPENQA_MARKER}\n\nSome comment\n"),
-            False,
+            gitea.SkipState.BLOCKED,
             True,
             id="warning-of-a-recovered-pr-is-removed",
         ),
@@ -137,7 +160,7 @@ def _gitea_pr() -> PullRequest:
             None,
             False,
             ("patch", "repos/owner/repo/issues/comments/1", f"<!-- openqa -->\n\n{SYNCHRONIZED}\n"),
-            False,
+            gitea.SkipState.BLOCKED,
             True,
             id="warning-only-comment-gets-synchronized-text",
         ),
@@ -146,25 +169,25 @@ def _gitea_pr() -> PullRequest:
             None,
             False,
             None,
-            False,
+            gitea.SkipState.BLOCKED,
             True,
             id="synchronized-comment-is-left-unchanged",
         ),
         pytest.param(
             [{"id": 1, "body": f"<!-- openqa -->\n\n{SYNCHRONIZED}\n"}],
-            "No packages found",
+            EXCLUDED_REASON,
             False,
-            ("patch", "repos/owner/repo/issues/comments/1", f"<!-- openqa -->\n\n{WARNING}\n"),
+            ("patch", "repos/owner/repo/issues/comments/1", f"<!-- openqa -->\n\n{_warning(EXCLUDED_REASON)}\n"),
+            gitea.SkipState.EXCLUDED,
             False,
-            False,
-            id="synchronized-text-is-replaced-by-a-new-warning",
+            id="synchronized-text-is-replaced-by-an-excluded-warning",
         ),
         pytest.param(
             [{"id": 1, "body": f"<!-- openqa -->\n\n{WARNING}\n"}],
             None,
             False,
             None,
-            False,
+            gitea.SkipState.BLOCKED,
             False,
             id="unevaluated-pr-with-a-warning-is-left-unchanged",
         ),
@@ -173,7 +196,7 @@ def _gitea_pr() -> PullRequest:
             None,
             False,
             None,
-            False,
+            gitea.SkipState.BLOCKED,
             True,
             id="recovered-pr-with-text-and-without-warning-is-not-patched",
         ),
@@ -191,7 +214,7 @@ def _gitea_pr() -> PullRequest:
             "No packages found",
             False,
             ("patch", "repos/owner/repo/issues/comments/1", f"{OPENQA_MARKER}\n\n{WARNING}\n\nSome comment\n"),
-            False,
+            gitea.SkipState.BLOCKED,
             False,
             id="older-reason-is-replaced",
         ),
@@ -200,7 +223,7 @@ def _gitea_pr() -> PullRequest:
             "No packages found",
             False,
             ("patch", "repos/owner/repo/issues/comments/1", f"<!-- openqa -->\n\n{WARNING}\n"),
-            False,
+            gitea.SkipState.BLOCKED,
             False,
             id="warning-appended-to-marker-only-comment",
         ),
@@ -212,7 +235,7 @@ def test_update_skipped_warning(
     reason: str | None,
     dry: bool,  # noqa: FBT001
     expected: tuple[str, str, str] | None,
-    transient: bool,  # noqa: FBT001
+    state: gitea.SkipState,
     submission: bool,  # noqa: FBT001
 ) -> None:
     mock_patch = mocker.patch("openqabot.loader.gitea_feedback.patch_json")
@@ -220,7 +243,7 @@ def test_update_skipped_warning(
     evaluated = gitea.EvaluatedPR(
         _gitea_pr(),
         comments,
-        skipped=gitea.SkipReason(reason, transient) if reason is not None else None,
+        skipped=gitea.SkipReason(reason, state) if reason is not None else None,
         submission={"project": "owner/repo"} if submission else None,
     )
 

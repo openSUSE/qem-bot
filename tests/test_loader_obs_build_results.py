@@ -42,9 +42,10 @@ def test_add_build_results_http_error(mocker: MockerFixture, caplog: pytest.LogC
     err = urllib.error.HTTPError("url", 404, "msg", cast("Any", {}), None)
     mocker.patch("openqabot.loader.obs.http_GET", side_effect=err)
     incident = {"number": 123, "packages": []}
-    obs.add_build_results(incident, ["http://obs/project/show/proj"], fake_data=False)
+    unreadable = obs.add_build_results(incident, ["http://obs/project/show/proj"], fake_data=False)
     assert "Build results for project proj unreadable, skipping" in caplog.text
     assert "proj" in cast("list", incident["failed_or_unpublished_packages"])
+    assert unreadable == {"proj"}
 
 
 def test_is_build_result_relevant_arch_filter(mocker: MockerFixture) -> None:

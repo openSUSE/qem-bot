@@ -290,8 +290,12 @@ def _process_obs_url(
             add_build_result(submission, res, results)
 
 
-def add_build_results(submission: dict[str, Any], obs_urls: list[str], *, fake_data: bool) -> None:
-    """Aggregate build results from multiple OBS URLs into a submission."""
+def add_build_results(submission: dict[str, Any], obs_urls: list[str], *, fake_data: bool) -> set[str]:
+    """Aggregate build results from multiple OBS URLs into a submission.
+
+    Return the projects whose build results could not be read, which
+    ``failed_or_unpublished_packages`` cannot tell apart from real failures.
+    """
     results = BuildResults()
 
     for url in obs_urls:
@@ -321,3 +325,5 @@ def add_build_results(submission: dict[str, Any], obs_urls: list[str], *, fake_d
         "all" in config.settings.obs_products_set,
     ) == (1, False):
         submission["scminfo"] = submission.get("scminfo_" + next(iter(config.settings.obs_products_set)), "")
+
+    return results.unavailable
