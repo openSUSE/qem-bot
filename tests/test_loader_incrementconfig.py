@@ -3,8 +3,8 @@
 """Test loader increment config."""
 
 import logging
-from argparse import Namespace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -48,7 +48,7 @@ def test_config_parsing(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_config_parsing_from_args() -> None:
-    config = IncrementConfig.from_args(Namespace(distri="sle", version="16.0", flavor="Online-Increments"))
+    config = IncrementConfig.from_args(SimpleNamespace(distri="sle", version="16.0", flavor="Online-Increments"))
     assert len(config) == 1
     assert config[0].distri == "sle"
     assert config[0].version == "16.0"
@@ -62,7 +62,7 @@ def test_config_parsing_from_args() -> None:
 def test_config_parsing_from_args_with_path(config_index: int, expected_distri: str) -> None:
     path = Path("tests/fixtures/config-increment-approver")
     configs = IncrementConfig.from_args(
-        Namespace(configs=path, distri="sle", version="16.0", flavor="Online-Increments")
+        SimpleNamespace(configs=path, distri="sle", version="16.0", flavor="Online-Increments")
     )
     assert len(configs) == 2
     config = configs[config_index]
@@ -77,7 +77,7 @@ def test_config_parsing_from_args_with_path(config_index: int, expected_distri: 
 def test_config_parsing_from_args_fallback_to_cli() -> None:
     path = Path("tests/fixtures/config")
     configs = IncrementConfig.from_args(
-        Namespace(configs=path, distri="sle", version="16.0", flavor="Online-Increments")
+        SimpleNamespace(configs=path, distri="sle", version="16.0", flavor="Online-Increments")
     )
     assert len(configs) == 1
     assert configs[0].distri == "sle"
@@ -165,7 +165,7 @@ def test_config_parsing_with_arch_and_archs() -> None:
 def test_config_parsing_from_args_with_arch_override() -> None:
     path = Path("tests/fixtures/config-increment-approver")
     configs = IncrementConfig.from_args(
-        Namespace(configs=path, distri="sle", version="16.0", flavor="Online-Increments", arch="s390x")
+        SimpleNamespace(configs=path, distri="sle", version="16.0", flavor="Online-Increments", arch="s390x")
     )
     assert len(configs) == 2
     assert configs[0].archs == {"s390x"}
@@ -174,7 +174,7 @@ def test_config_parsing_from_args_with_arch_override() -> None:
 
 def test_config_parsing_from_args_direct_with_arch() -> None:
     config = IncrementConfig.from_args(
-        Namespace(distri="sle", version="16.0", flavor="Online-Increments", arch="s390x")
+        SimpleNamespace(distri="sle", version="16.0", flavor="Online-Increments", arch="s390x")
     )
     assert len(config) == 1
     assert config[0].archs == {"s390x"}
