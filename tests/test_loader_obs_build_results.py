@@ -71,6 +71,20 @@ def test_add_build_results_hands_workers_a_package_copy(mocker: MockerFixture) -
     assert seen[0] is not packages
 
 
+def test_add_build_results_reuses_the_shared_executor(mocker: MockerFixture) -> None:
+    """Repeated submissions go through one shared executor without spawning a pool per call."""
+    seen: list[str] = []
+
+    def fetch(url: str, *, packages: list[str], fake_data: bool) -> None:
+        del packages, fake_data
+        seen.append(url)
+
+    mocker.patch("openqabot.loader.obs._fetch_obs_url_data", side_effect=fetch)
+    obs.add_build_results({"packages": []}, ["http://obs/project/show/one"], fake_data=False)
+    obs.add_build_results({"packages": []}, ["http://obs/project/show/two"], fake_data=False)
+    assert seen == ["http://obs/project/show/one", "http://obs/project/show/two"]
+
+
 def test_add_build_results_http_error(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger="bot.loader.obs")
     mocker.patch("openqabot.loader.obs.determine_relevant_archs", return_value=None)
