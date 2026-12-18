@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import functools
 import re
+import threading
 import urllib.error
 from concurrent import futures
 from dataclasses import dataclass, field
@@ -39,6 +40,21 @@ if TYPE_CHECKING:
     from lxml import etree  # ty: ignore[unresolved-import]
 
 log = getLogger("bot.loader.obs")
+
+_build_results_executors: list[futures.ThreadPoolExecutor] = []
+_build_results_executor_lock = threading.Lock()
+
+
+def _shared_build_results_executor() -> futures.ThreadPoolExecutor:
+    """Return the process-wide executor that fetches OBS build results, created once."""
+    with _build_results_executor_lock:
+        if not _build_results_executors:
+            _build_results_executors.append(
+                futures.ThreadPoolExecutor(
+                    max_workers=config.settings.max_workers, thread_name_prefix="obs-build-results"
+                )
+            )
+        return _build_results_executors[0]
 
 
 @dataclass
@@ -354,11 +370,12 @@ def add_build_results(submission: dict[str, Any], obs_urls: list[str], *, fake_d
 
     Hands the workers a copy of the submission's packages and keeps their results
     in URL order, so a submission whose channels disagree still folds deterministically.
+    All submissions share one executor bounded by settings.max_workers, so concurrent
+    runs reuse its threads instead of multiplying pools per submission.
     """
     results = BuildResults()
     fetch = functools.partial(_fetch_obs_url_data, packages=list(submission["packages"]), fake_data=fake_data)
 
-    with futures.ThreadPoolExecutor(max_workers=config.settings.max_workers) as executor:
-        _process_fetched_data(submission, results, executor.map(fetch, obs_urls))
-
+    fetched = _shared_build_results_executor().map(fetch, obs_urls)
+    _process_fetched_data(submission, results, fetched)
     _update_submission_from_results(submission, results)
