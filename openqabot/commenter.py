@@ -55,10 +55,10 @@ class Commenter:
                 try:
                     future.result()
                 except Exception:
-                    # the block exit waits for every pending incident, which delays the
-                    # failure report; name the incident and cancel the rest
-                    executor.shutdown(wait=True, cancel_futures=True)
+                    # log the incident before shutdown waits for the running ones,
+                    # and cancel submissions that have not started yet
                     log.exception("Commenting failed for %s", futures[future])
+                    executor.shutdown(wait=True, cancel_futures=True)
                     raise
 
         return 0
