@@ -12,7 +12,7 @@ timeout = "60s"
 
 [[workload]]
 name = "approver-sanitize"
-run = ["uv", "run", "--locked", "python", "scripts/perf_workload.py", "approver-sanitize"]
+run = ["uv", "run", "--locked", "python", "scripts/perf_workload.py", "approver-sanitize", "--scale", "4"]
 warmup = 1
 timeout = "60s"
 
