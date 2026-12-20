@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import operator
 import re
-import string
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from enum import Enum, auto
@@ -105,11 +104,16 @@ def handle_http_error(e: HTTPError, sub: SubReq) -> bool:
     return False
 
 
+_NON_PRINTABLE_RE = re.compile(r"[^\x09\x0a\x0b\x0c\x0d\x20-\x7e]")
+_NEWLINE_TRANSLATION = str.maketrans({"\r": " ", "\n": " "})
+
+
 def sanitize_comment_text(text: str) -> str:
-    """Remove non-printable characters and newlines from comment text."""
-    text = "".join(x for x in text if x in string.printable)
-    text = text.replace("\r", " ").replace("\n", " ")
-    return text.strip()
+    r"""Remove non-ASCII-printable characters and replace CR/LF with spaces.
+
+    Example: "a\r\nb\x00" -> "a  b".
+    """
+    return _NON_PRINTABLE_RE.sub("", text).translate(_NEWLINE_TRANSLATION).strip()
 
 
 def mark_job_as_acceptable_for_submission(job_id: int, sub: int, project: str, submission_type: str) -> None:
