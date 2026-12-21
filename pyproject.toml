@@ -44,7 +44,7 @@ dev = [
     "pytest-xdist==3.9.0",
     "pyupgrade==3.22.0",
     "coverage==7.18.0",
-    "ruff==0.16.2",
+    "ruff==0.17.7",
     "pytest-mock==3.17.0",
     "vulture==2.16",
     "ty==0.0.82",
