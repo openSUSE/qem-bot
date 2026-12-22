@@ -315,7 +315,13 @@ class Approver:
         # Check that valid test result is still present in the dashboard (see
         # https://github.com/openSUSE/qem-dashboard/pull/78/files) to avoid using results related to an old release
         # request
-        qam_data = dashboard.get_json(f"api/jobs/{job}", headers=config_module.settings.dashboard_token_dict)
+        try:
+            qam_data = dashboard.get_json(f"api/jobs/{job}", headers=config_module.settings.dashboard_token_dict)
+        except requests.exceptions.HTTPError as e:
+            if e.response is not None and e.response.status_code in {HTTPStatus.BAD_REQUEST, HTTPStatus.NOT_FOUND}:
+                log.info("Job %s not found in dashboard database, cannot validate", job)
+                return False
+            raise
         if not qam_data:
             return False
         if "error" in qam_data:

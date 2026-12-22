@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+from http import HTTPStatus
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
@@ -123,6 +124,50 @@ def test_get_submissions_error(mock_get_json: MagicMock) -> None:
     mock_get_json.return_value = {"error": "some error"}
     with pytest.raises(LoaderQemError):
         get_submissions()
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"error": "Incident not found"}, "Incident not found"),
+        (["unexpected"], "raw body"),
+        (ValueError("no json"), "raw body"),
+    ],
+)
+def test_get_submissions_not_found_error_detail(
+    mock_get_json: MagicMock,
+    mocker: MockerFixture,
+    caplog: pytest.LogCaptureFixture,
+    payload: object,
+    expected: str,
+) -> None:
+    response = mocker.Mock(status_code=HTTPStatus.NOT_FOUND)
+    response.text = "raw body"
+    if isinstance(payload, Exception):
+        response.json.side_effect = payload
+    else:
+        response.json.return_value = payload
+    mock_get_json.side_effect = requests.exceptions.HTTPError(response=response)
+    caplog.set_level(logging.ERROR, logger="bot.loader.qem")
+    mocker.patch("sys.exit", side_effect=SystemExit)
+
+    with pytest.raises(SystemExit):
+        get_submissions("git:myproject:42")
+
+    assert f"Dashboard error details: {expected}" in caplog.text
+
+
+@pytest.mark.parametrize("status_code", [HTTPStatus.INTERNAL_SERVER_ERROR, None])
+def test_get_submissions_http_error_propagates(
+    mock_get_json: MagicMock,
+    mocker: MockerFixture,
+    status_code: HTTPStatus | None,
+) -> None:
+    response = None if status_code is None else mocker.Mock(status_code=status_code)
+    mock_get_json.side_effect = requests.exceptions.HTTPError(response=response)
+
+    with pytest.raises(requests.exceptions.HTTPError):
+        get_submissions("git:myproject:42")
 
 
 def test_get_submissions_create_none(mock_get_json: MagicMock, mocker: MockerFixture) -> None:
@@ -406,6 +451,37 @@ def test_get_submission_settings_data_error(mock_get_json: MagicMock) -> None:
     res = get_submission_settings_data(1, "SUSE:Maintenance:1", DEFAULT_SUBMISSION_TYPE)
 
     assert len(res) == 0
+
+
+@pytest.mark.parametrize("status_code", [HTTPStatus.BAD_REQUEST, HTTPStatus.NOT_FOUND])
+def test_get_submission_settings_data_http_error_returns_empty(
+    mock_get_json: MagicMock,
+    mocker: MockerFixture,
+    caplog: pytest.LogCaptureFixture,
+    status_code: HTTPStatus,
+) -> None:
+    response = mocker.Mock(status_code=status_code)
+    response.json.return_value = {"error": "missing submission"}
+    mock_get_json.side_effect = requests.exceptions.HTTPError(response=response)
+    caplog.set_level(logging.WARNING, logger="bot.loader.qem")
+
+    res = get_submission_settings_data(1, "SUSE:Maintenance:1", DEFAULT_SUBMISSION_TYPE)
+
+    assert res == []
+    assert f"Submission {DEFAULT_SUBMISSION_TYPE}:1 error: missing submission" in caplog.text
+
+
+@pytest.mark.parametrize("status_code", [HTTPStatus.INTERNAL_SERVER_ERROR, None])
+def test_get_submission_settings_data_http_error_propagates(
+    mock_get_json: MagicMock,
+    mocker: MockerFixture,
+    status_code: HTTPStatus | None,
+) -> None:
+    response = None if status_code is None else mocker.Mock(status_code=status_code)
+    mock_get_json.side_effect = requests.exceptions.HTTPError(response=response)
+
+    with pytest.raises(requests.exceptions.HTTPError):
+        get_submission_settings_data(1, "SUSE:Maintenance:1", DEFAULT_SUBMISSION_TYPE)
 
 
 def test_get_submission_results(mock_get_json: MagicMock, mocker: MockerFixture) -> None:
@@ -796,6 +872,23 @@ def test_dashboard_get_json(mocker: MagicMock) -> None:
     mock_get.assert_called_once_with(
         dashboard.settings.dashboard_url(route), headers=headers, timeout=dashboard.settings.url_timeout
     )
+
+
+def test_dashboard_get_json_raises_on_non_2xx_and_does_not_cache(mocker: MagicMock) -> None:
+    mock_get = mocker.patch("openqabot.dashboard.retried_requests.get")
+    failed = mocker.Mock()
+    failed.raise_for_status.side_effect = requests.exceptions.HTTPError(response=failed)
+    success = mocker.Mock()
+    success.json.return_value = {"number": 42}
+    mock_get.side_effect = [failed, success]
+    route = "api/incidents/123"
+
+    with pytest.raises(requests.exceptions.HTTPError):
+        dashboard.get_json(route)
+
+    failed.json.assert_not_called()
+    assert dashboard.get_json(route) == {"number": 42}
+    assert mock_get.call_count == 2
 
 
 def test_dashboard_patch(mocker: MagicMock) -> None:

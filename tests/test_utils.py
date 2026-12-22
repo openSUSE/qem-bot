@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 import responses
+from requests.adapters import HTTPAdapter
 from responses import registries
 
 from openqabot.loader.config import get_yml_list
@@ -19,6 +20,7 @@ from openqabot.utils import (
     extract_contact_from_description,
     make_retry_session,
     normalize_results,
+    retry5_dashboard,
     unique_dicts,
     walk,
 )
@@ -127,6 +129,37 @@ def test_make_retry_session(mocker: MockerFixture) -> None:
     req = retry3.get("http://host.some")
     assert req.status_code == 404
     assert rsp4.call_count == 1
+
+
+def test_retry5_dashboard_session_configuration() -> None:
+    adapter = retry5_dashboard.get_adapter("https://")
+    assert isinstance(adapter, HTTPAdapter)
+    retry = adapter.max_retries
+
+    assert retry.status_forcelist == frozenset({413, 429, 500, 502, 503, 504})
+    assert retry.allowed_methods is not None
+    assert {"GET", "PUT", "PATCH"} <= set(retry.allowed_methods)
+    assert retry.raise_on_status is False
+
+
+@responses.activate(registry=registries.OrderedRegistry)
+def test_make_retry_session_retries_patch_and_returns_last_status(mocker: MockerFixture) -> None:
+    mocker.patch("openqabot.utils.number_of_retries", return_value=1)
+    rsp1 = responses.add(responses.PATCH, "http://host.some/", status=500)
+    rsp2 = responses.add(responses.PATCH, "http://host.some/", status=503)
+
+    retry_session = make_retry_session(
+        1,
+        0,
+        status_forcelist=frozenset({500, 503}),
+        allowed_methods=frozenset({"PATCH"}),
+        raise_on_status=False,
+    )
+    req = retry_session.patch("http://host.some/")
+
+    assert req.status_code == 503
+    assert rsp1.call_count == 1
+    assert rsp2.call_count == 1
 
 
 def test_get_yml_list_single_file_yml(tmp_path: Path) -> None:

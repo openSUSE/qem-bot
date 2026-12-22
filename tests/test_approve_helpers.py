@@ -105,6 +105,54 @@ def test_validate_job_qam_no_qam_data(json_data: dict, mocker: MockerFixture) ->
 
 
 @pytest.mark.parametrize(
+    ("job", "status_code"),
+    [
+        (9001, HTTPStatus.BAD_REQUEST),
+        (9002, HTTPStatus.NOT_FOUND),
+    ],
+)
+def test_validate_job_qam_http_error_returns_false(
+    job: int,
+    status_code: HTTPStatus,
+    mocker: MockerFixture,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    response = mocker.Mock(status_code=status_code)
+    mocker.patch(
+        "openqabot.approver.dashboard.get_json",
+        side_effect=requests.exceptions.HTTPError(response=response),
+    )
+    caplog.set_level(logging.INFO)
+    approver_instance = Approver(args)
+
+    assert not approver_instance.validate_job_qam(job)
+    assert f"Job {job} not found in dashboard database, cannot validate" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("job", "status_code"),
+    [
+        (9003, HTTPStatus.INTERNAL_SERVER_ERROR),
+        (9004, None),
+    ],
+)
+def test_validate_job_qam_http_error_propagates(
+    job: int,
+    status_code: HTTPStatus | None,
+    mocker: MockerFixture,
+) -> None:
+    response = None if status_code is None else mocker.Mock(status_code=status_code)
+    mocker.patch(
+        "openqabot.approver.dashboard.get_json",
+        side_effect=requests.exceptions.HTTPError(response=response),
+    )
+    approver_instance = Approver(args)
+
+    with pytest.raises(requests.exceptions.HTTPError):
+        approver_instance.validate_job_qam(job)
+
+
+@pytest.mark.parametrize(
     ("job", "log_message", "expected"),
     [
         (

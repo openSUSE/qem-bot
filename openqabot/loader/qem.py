@@ -186,13 +186,29 @@ class NoAggregateResultsError(NoResultsError):
         super().__init__(f"No aggregate test results found for {sub}")
 
 
+def _dashboard_error_detail(response: requests.Response) -> str:
+    """Extract the dashboard's error message from a failed response."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return response.text
+    if isinstance(payload, dict) and "error" in payload:
+        return str(payload["error"])
+    return response.text
+
+
 def _get_submission(subkey: SubmissionKey) -> dict:
     """Fetch a single submission's raw data from the dashboard."""
-    return dashboard.get_json(
-        f"api/incidents/{subkey.number}",
-        headers=config_module.settings.dashboard_token_dict,
-        params=subkey.to_dashboard_params(),
-    )
+    try:
+        return dashboard.get_json(
+            f"api/incidents/{subkey.number}",
+            headers=config_module.settings.dashboard_token_dict,
+            params=subkey.to_dashboard_params(),
+        )
+    except requests.exceptions.HTTPError as e:
+        if e.response is not None and e.response.status_code == HTTPStatus.NOT_FOUND:
+            return {"error": _dashboard_error_detail(e.response)}
+        raise
 
 
 def get_submissions(submission: str | None = None) -> list[Submission]:
@@ -311,9 +327,20 @@ def get_submission_settings_data(number: int, project: str, submission_type: str
     """Fetch job settings data for a submission and wrap them in Data objects."""
     log.debug("Fetching settings for submission %s:%s", submission_type, number)
     params = {"project": project, "type": submission_type}
-    data = dashboard.get_json(
-        "api/incident_settings/" + f"{number}", headers=config_module.settings.dashboard_token_dict, params=params
-    )
+    try:
+        data = dashboard.get_json(
+            "api/incident_settings/" + f"{number}", headers=config_module.settings.dashboard_token_dict, params=params
+        )
+    except requests.exceptions.HTTPError as e:
+        if e.response is not None and e.response.status_code in {HTTPStatus.BAD_REQUEST, HTTPStatus.NOT_FOUND}:
+            log.warning(
+                "Submission %s:%s error: %s",
+                submission_type,
+                number,
+                _dashboard_error_detail(e.response),
+            )
+            return []
+        raise
     if "error" in data:
         log.warning(
             "Submission %s:%s error: %s",

@@ -7,7 +7,7 @@ from typing import Any
 import requests
 
 from .config import settings
-from .utils import retry5 as retried_requests
+from .utils import retry5_dashboard as retried_requests
 
 _GET_CACHE: dict[str, Any] = {}
 
@@ -24,14 +24,21 @@ def clear_cache() -> None:
 
 
 def get_json(route: str, **kwargs: Any) -> Any:  # ruff: ignore[any-type]
-    """Fetch JSON data from the dashboard with caching."""
+    """Fetch JSON data from the dashboard with caching.
+
+    Raises ``requests.exceptions.HTTPError`` when the dashboard answers with a
+    non-2xx status, so callers fail with a clear HTTP error instead of parsing
+    an error payload as data.
+    """
     # Use simple key based on route and stringified kwargs
     cache_key = route + str(sorted(kwargs.items()))
     if cache_key in _GET_CACHE:
         return _GET_CACHE[cache_key]
 
     kwargs.setdefault("timeout", settings.url_timeout)
-    data = retried_requests.get(settings.dashboard_url(route), **kwargs).json()
+    response = retried_requests.get(settings.dashboard_url(route), **kwargs)
+    response.raise_for_status()
+    data = response.json()
     _GET_CACHE[cache_key] = data
     return data
 

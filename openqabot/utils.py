@@ -140,6 +140,9 @@ def make_retry_session(
     retries: int,
     backoff_factor: float,
     status_forcelist: frozenset[int] = frozenset({413, 429, 503}),
+    allowed_methods: frozenset[str] = frozenset({"DELETE", "GET", "HEAD", "OPTIONS", "PUT", "TRACE"}),
+    *,
+    raise_on_status: bool = True,
 ) -> Session:
     """Create a requests session with retry capabilities."""
     adapter = HTTPAdapter(
@@ -147,6 +150,8 @@ def make_retry_session(
             number_of_retries(retries),
             backoff_factor=backoff_factor,
             status_forcelist=status_forcelist,
+            allowed_methods=allowed_methods,
+            raise_on_status=raise_on_status,
         ),
     )
     http = Session()
@@ -158,6 +163,13 @@ def make_retry_session(
 
 retry3 = make_retry_session(3, 2)
 retry5 = make_retry_session(5, 1)
+retry5_dashboard = make_retry_session(
+    5,
+    1,
+    status_forcelist=frozenset({413, 429, 500, 502, 503, 504}),
+    allowed_methods=frozenset({"DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "PUT", "TRACE"}),
+    raise_on_status=False,
+)
 retry10 = make_retry_session(10, 0.1)
 retry10_gitea = make_retry_session(10, 0.1, status_forcelist=frozenset({413, 429, 503}))
 
