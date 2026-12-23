@@ -20,7 +20,7 @@ from osc.core import MultibuildFlavorResolver
 
 from openqabot import config
 from openqabot.loader.fixtures import read_utf8, read_xml
-from openqabot.loader.parentbuild import filter_archs_by_parent_results
+from openqabot.loader.parentbuild import parent_supported_archs
 from openqabot.loader.productcompose import (
     ARCHS,
     get_productcompose_packages_per_arch,
@@ -151,31 +151,26 @@ def _supported_packages(packages_per_arch: dict[str, frozenset[str]]) -> set[str
     return set().union(*packages_per_arch.values())
 
 
-def _filter_archs_by_packages(
+def _archs_supporting_packages(
     relevant_archs: set[str],
-    packages: list[str],
+    packages: frozenset[str],
     packages_per_arch: dict[str, frozenset[str]],
-    known_pkgs: set[str],
-    obs_project: str,
+) -> set[str] | None:
+    """Return archs supporting at least one package, or None when no package is known."""
+    if not packages:
+        return None
+    return {arch for arch in relevant_archs if packages & packages_per_arch.get(arch, frozenset())}
+
+
+def _combined_archs(
+    relevant_archs: set[str],
+    compose_supported: set[str] | None,
+    parent_supported: set[str] | None,
 ) -> set[str]:
-    relevant_packages = frozenset(packages) & known_pkgs
-    supported = {arch for arch in relevant_archs if relevant_packages <= packages_per_arch.get(arch, frozenset())}
-    if not supported:
-        log.warning(
-            "No arch for %s supports all PR packages %s, keeping %s unfiltered",
-            obs_project,
-            sorted(relevant_packages),
-            sorted(relevant_archs),
-        )
+    """Combine productcompose and parent support, keeping archs either source still supports."""
+    if compose_supported is None and parent_supported is None:
         return relevant_archs
-    if dropped := relevant_archs - supported:
-        log.info(
-            "Skipping archs %s for %s: packages %s are listed for other architectures",
-            sorted(dropped),
-            obs_project,
-            sorted(relevant_packages),
-        )
-    return supported
+    return (compose_supported or set()) | (parent_supported or set())
 
 
 def _load_multibuild_data(obs_project: str, *, fake_data: bool) -> str | None:
@@ -203,14 +198,15 @@ def determine_relevant_archs(
     for them. Considering those would cause problems later on (e.g. when computing the repohash), so
     only the archs found in the flavors are kept.
 
-    When `packages` are given, an architecture is dropped if the productcompose lists one of them for
-    another architecture only. When no remaining architecture supports every package, e.g. because a
-    PR touches packages of different architectures, all architectures are kept instead of none.
+    When `packages` are given, productcompose support and parent PR build results are combined: an
+    architecture is kept when productcompose lists at least one known package for it or when the
+    parent build results do not exclude every package unknown to productcompose. An architecture is
+    dropped only when neither source supports any package. When no architecture is supported at all,
+    all architectures are kept instead of none.
 
     Packages that the productcompose does not list under any architecture, e.g. source packages like
     `kernel-livepatch-SLE16_Update_0` that only exist as built binaries, are checked against the build
-    results of the parent PR project instead: an architecture is dropped when the parent excludes all
-    of them there. Without productcompose data every package is checked there.
+    results of the parent PR project. Without productcompose data every package is checked there.
 
     Returns:
         The set of relevant architectures, or None if the multibuild data could not be retrieved.
@@ -220,14 +216,30 @@ def determine_relevant_archs(
         return None
     flavors = MultibuildFlavorResolver.parse_multibuild_data(multibuild_data)
     relevant_archs = {arch for flavor in flavors for arch in ARCHS if flavor.endswith(arch)}
+    known_packages: frozenset[str] = frozenset()
+    compose_supported: set[str] | None = None
     unknown_packages = packages or []
     if packages and (packages_per_arch := get_productcompose_packages_per_arch(obs_project, fake_data=fake_data)):
-        known_packages = _supported_packages(packages_per_arch)
-        relevant_archs = _filter_archs_by_packages(
-            relevant_archs, packages, packages_per_arch, known_packages, obs_project
+        supported_packages = _supported_packages(packages_per_arch)
+        known_packages = frozenset(packages) & supported_packages
+        compose_supported = _archs_supporting_packages(relevant_archs, known_packages, packages_per_arch)
+        unknown_packages = [pkg for pkg in packages if pkg not in supported_packages]
+    parent_supported = parent_supported_archs(relevant_archs, unknown_packages, obs_project, fake_data=fake_data)
+    supported = _combined_archs(relevant_archs, compose_supported, parent_supported)
+    if not supported:
+        log.warning(
+            "No arch for %s supports any PR package, keeping %s unfiltered", obs_project, sorted(relevant_archs)
         )
-        unknown_packages = [pkg for pkg in packages if pkg not in known_packages]
-    relevant_archs = filter_archs_by_parent_results(relevant_archs, unknown_packages, obs_project, fake_data=fake_data)
+    else:
+        if dropped := relevant_archs - supported:
+            dropped_s = sorted(dropped)
+            for active, pkgs, reason in (
+                (compose_supported, known_packages, "are listed for other architectures"),
+                (parent_supported, unknown_packages, "are excluded in the parent project"),
+            ):
+                if active is not None:
+                    log.info("Skipping archs %s for %s: packages %s %s", dropped_s, obs_project, sorted(pkgs), reason)
+        relevant_archs = supported
     log.debug("Relevant archs for %s: %s", obs_project, sorted(relevant_archs))
     return relevant_archs
 

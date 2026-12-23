@@ -62,24 +62,19 @@ def get_parent_statuses(parent_project: str, *, fake_data: bool) -> frozenset[tu
     )
 
 
-def _filter_archs_by_parent_status(
+def _dropped_archs_by_parent_status(
     relevant_archs: set[str],
     packages: list[str],
     parent_project: str,
     statuses: frozenset[tuple[str, str, str]],
 ) -> set[str]:
-    """Drop archs where the parent PR project excludes all of the given packages."""
+    """Return archs where the parent PR project excludes all of the given packages."""
     wanted = frozenset(packages)
     per_arch: dict[str, dict[str, set[str]]] = {}
     for arch, pkg, code in statuses:
         if pkg in wanted:
             per_arch.setdefault(arch, {}).setdefault(pkg, set()).add(code)
     decided = {arch: codes for arch, codes in per_arch.items() if set(codes) >= wanted}
-    dropped = {
-        arch
-        for arch, codes in decided.items()
-        if arch in relevant_archs and all(c <= EXCLUDED_STATUS_CODES for c in codes.values())
-    }
     if undecided := relevant_archs - set(decided):
         log.warning(
             "Parent build results of %s do not report every package %s on archs %s, keeping them",
@@ -87,35 +82,23 @@ def _filter_archs_by_parent_status(
             sorted(wanted),
             sorted(undecided),
         )
-    if not dropped:
-        return relevant_archs
-    if dropped == relevant_archs:
-        log.warning(
-            "Parent build results of %s exclude packages %s on every arch, keeping %s",
-            parent_project,
-            sorted(wanted),
-            sorted(relevant_archs),
-        )
-        return relevant_archs
-    log.info(
-        "Skipping archs %s for %s: packages %s are excluded in the parent project",
-        sorted(dropped),
-        parent_project,
-        sorted(wanted),
-    )
-    return relevant_archs - dropped
+    return {
+        arch
+        for arch, codes in decided.items()
+        if arch in relevant_archs and all(c <= EXCLUDED_STATUS_CODES for c in codes.values())
+    }
 
 
-def filter_archs_by_parent_results(
+def parent_supported_archs(
     relevant_archs: set[str],
     packages: list[str],
     obs_project: str,
     *,
     fake_data: bool,
-) -> set[str]:
-    """Drop archs where the parent PR project excludes every package, keeping all on undecidable results."""
+) -> set[str] | None:
+    """Return archs where parent build results do not exclude every package, or None without usable results."""
     if not packages or not (parent_project := get_parent_project(obs_project)):
-        return relevant_archs
+        return None
     if (statuses := get_parent_statuses(parent_project, fake_data=fake_data)) is None:
-        return relevant_archs
-    return _filter_archs_by_parent_status(relevant_archs, packages, parent_project, statuses)
+        return None
+    return relevant_archs - _dropped_archs_by_parent_status(relevant_archs, packages, parent_project, statuses)

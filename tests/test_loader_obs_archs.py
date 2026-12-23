@@ -102,10 +102,10 @@ def test_determine_relevant_archs_drops_unsupported_arch(caplog: pytest.LogCaptu
         (["systemd"], {"x86_64"}),
         (["kernel-default"], {"x86_64", "aarch64"}),
         (["nonexistent"], {"x86_64", "aarch64"}),
-        (["systemd", "kernel-default"], {"x86_64"}),
+        (["systemd", "kernel-default"], {"x86_64", "aarch64"}),
         (["systemd", "nonexistent"], {"x86_64"}),
     ],
-    ids=["single_arch", "all_archs", "unknown_package_kept", "partial_support_dropped", "known_plus_unknown"],
+    ids=["single_arch", "all_archs", "unknown_package_kept", "partial_support_kept", "known_plus_unknown"],
 )
 def test_determine_relevant_archs_filtering(mocker: MockerFixture, packages: list[str], expected: set[str]) -> None:
     mocker.patch("openqabot.loader.obs.read_utf8", return_value="xml")
@@ -123,14 +123,69 @@ def test_determine_relevant_archs_filtering(mocker: MockerFixture, packages: lis
     assert res == expected
 
 
-def test_determine_relevant_archs_keeps_all_when_no_arch_supports_every_package(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    caplog.set_level(logging.WARNING, logger="bot.loader.obs")
+def test_determine_relevant_archs_keeps_archs_supporting_any_package() -> None:
     proj = "SUSE:SLFO:1.1.99:PullRequest:124:SLES"
     res = obs.determine_relevant_archs(proj, packages=["kernel-default", "kernel-64kb"], fake_data=True)
     assert res == {"x86_64", "aarch64"}
-    assert f"No arch for {proj} supports all PR packages" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("unknown_code", "expected"),
+    [
+        ("succeeded", {"s390x", "x86_64"}),
+        ("excluded", {"x86_64"}),
+    ],
+    ids=["unknown_package_supported", "unknown_package_excluded"],
+)
+def test_determine_relevant_archs_combines_productcompose_and_parent_support(
+    mocker: MockerFixture,
+    unknown_code: str,
+    expected: set[str],
+) -> None:
+    mocker.patch("openqabot.loader.obs.read_utf8", return_value="xml")
+    mocker.patch(
+        "openqabot.loader.obs.MultibuildFlavorResolver.parse_multibuild_data",
+        return_value=["sles_x86_64", "sles_s390x"],
+    )
+    mocker.patch("openqabot.loader.obs.ARCHS", {"x86_64", "s390x"})
+    mocker.patch(
+        "openqabot.loader.obs.get_productcompose_packages_per_arch",
+        return_value={
+            "x86_64": frozenset({"kernel-default-base"}),
+            "s390x": frozenset({"kernel-zfcpdump"}),
+        },
+    )
+    mocker.patch(
+        "openqabot.loader.parentbuild.get_parent_statuses",
+        return_value=frozenset({
+            ("x86_64", "kernel-source:kernel-default", "succeeded"),
+            ("s390x", "kernel-source:kernel-default", unknown_code),
+        }),
+    )
+    res = obs.determine_relevant_archs(
+        PROJ,
+        packages=["kernel-default-base", "kernel-source:kernel-default"],
+        fake_data=True,
+    )
+    assert res == expected
+
+
+def test_determine_relevant_archs_keeps_all_when_parent_excludes_every_package(
+    mocker: MockerFixture,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING, logger="bot.loader.obs")
+    _prepare_parent_check(mocker)
+    mocker.patch(
+        "openqabot.loader.parentbuild.get_parent_statuses",
+        return_value=frozenset({
+            ("aarch64", UNKNOWN_PACKAGE, "excluded"),
+            ("x86_64", UNKNOWN_PACKAGE, "excluded"),
+        }),
+    )
+    res = obs.determine_relevant_archs(PROJ, packages=[UNKNOWN_PACKAGE], fake_data=True)
+    assert res == {"aarch64", "x86_64"}
+    assert f"No arch for {PROJ} supports any PR package" in caplog.text
 
 
 def test_determine_relevant_archs_productcompose_unavailable(mocker: MockerFixture) -> None:
@@ -151,13 +206,19 @@ def test_determine_relevant_archs_invalid_project(caplog: pytest.LogCaptureFixtu
     assert f"Invalid project name {bad_proj}" in caplog.text
 
 
-def test_determine_relevant_archs_drops_parent_excluded_arch(mocker: MockerFixture) -> None:
+def test_determine_relevant_archs_drops_parent_excluded_arch(
+    mocker: MockerFixture, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="bot.loader.obs")
     _prepare_parent_check(mocker)
     mocker.patch(
         "openqabot.loader.parentbuild.get_parent_statuses",
         return_value=frozenset({("aarch64", UNKNOWN_PACKAGE, "excluded"), ("x86_64", UNKNOWN_PACKAGE, "succeeded")}),
     )
     assert obs.determine_relevant_archs(PROJ, packages=[UNKNOWN_PACKAGE], fake_data=True) == {"x86_64"}
+    assert (
+        f"Skipping archs ['aarch64'] for {PROJ}: packages ['{UNKNOWN_PACKAGE}'] are excluded in the parent project"
+    ) in caplog.text
 
 
 def test_determine_relevant_archs_warns_about_undecided_arch(
