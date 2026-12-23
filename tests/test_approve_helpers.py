@@ -13,13 +13,42 @@ import pytest
 import requests
 from openqa_client.exceptions import RequestError
 
-from openqabot.approver import Approver, JobResult, OlderJobResult, mark_job_as_acceptable_for_submission
+from openqabot.approver import (
+    Approver,
+    JobResult,
+    OlderJobResult,
+    mark_job_as_acceptable_for_submission,
+    sanitize_comment_text,
+)
 from openqabot.loader.qem import JobAggr, SubReq
 
 from .helpers import args, make_approver_args
 
 if TYPE_CHECKING:
     from pytest_mock import MockerFixture
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("", ""),
+        (" plain\ttext ", "plain\ttext"),
+        ("line one\r\nline two", "line one  line two"),
+        ("\x00\x1b[31mred\x7f 中文", "[31mred"),
+        ("a\x0bb\x0cc", "a\x0bb\x0cc"),
+        ("  \t\n\r\x0b\x0c ", ""),
+    ],
+    ids=[
+        "empty",
+        "keeps_internal_tab",
+        "newlines_become_spaces",
+        "drops_non_printable_and_unicode",
+        "keeps_internal_vertical_tab_and_form_feed",
+        "strips_whitespace_only",
+    ],
+)
+def test_sanitize_comment_text(text: str, expected: str) -> None:
+    assert sanitize_comment_text(text) == expected
 
 
 def test_is_job_marked_acceptable_for_submission_request_error(mocker: MockerFixture) -> None:
