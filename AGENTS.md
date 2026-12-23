@@ -53,6 +53,20 @@ ruff.
 - When the user amends a plan, re-read it to identify what changed rather
   than re-deriving from scratch.
 
+## Ticket-driven scheduling changes
+
+- Read the ticket's full journals, not only the description; the real
+  requirement may be in later comments.
+- Measure the symptom on OSD before coding (sampled scheduled products,
+  `isos/job_stats`, job states) and record counts plus rejected approaches
+  in the plan.
+- A guard must observe its target state through the openQA API qem-bot
+  uses: `isos/job_stats` derives from jobs, so jobless scheduled products
+  are invisible.
+- bot-ng retries failing jobs: making an existing non-fatal outcome fatal
+  (poo#198998) multiplies scheduling side effects; check existing
+  non-fatal decisions and retry behaviour before changing exit semantics.
+
 ## Commit guidelines
 
 - For any non-trivial changes, especially "fix" or "feat" commits mention
