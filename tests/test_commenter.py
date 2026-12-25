@@ -518,6 +518,7 @@ def test_gitea_comment_patch_existing(
 ) -> None:
     mock_gitea = commenter_setup["gitea"]
     mock_gitea.get_json.return_value = [{"id": 456, "body": "<!-- openqa state=failed -->\n\nOld message"}]
+    mock_gitea.comment_url.return_value = "repos/owner/repo/issues/comments/456"
     mock_comment_api = commenter_setup["comment_api"].return_value
     mock_comment_api.comment_find.return_value = ({"id": 456, "comment": "Old message"}, {"state": "failed"})
     mock_comment_api.add_marker.return_value = "<!-- openqa state=passed -->\n\nNew message"
@@ -527,6 +528,7 @@ def test_gitea_comment_patch_existing(
     c.gitea_comment(mock_git_sub, "New message", "passed")
 
     mock_gitea.patch_json.assert_called_once()
+    mock_gitea.comment_url.assert_called_once_with("owner/repo", 456)
     assert mock_gitea.patch_json.call_args[0][0] == "repos/owner/repo/issues/comments/456"
 
 
@@ -589,6 +591,71 @@ def test_gitea_comment_no_project(
     c = Commenter(mock_args, submissions=[])
     c.gitea_comment(mock_git_sub, "Test message", "passed")
     assert "has no project, skipping Gitea comment" in caplog.text
+
+
+@pytest.mark.usefixtures("commenter_setup")
+def test_gitea_comment_preserves_skip_warning(
+    mock_args: Namespace,
+    mock_git_sub: MagicMock,
+    commenter_setup: dict[str, MagicMock],
+) -> None:
+    mock_gitea = commenter_setup["gitea"]
+    warning = "⚠️ **This pull request is currently not synchronized to the QEM Dashboard:**\n> No packages found"
+    existing_body = f"<!-- openqa state=failed -->\n\n{warning}\n\nOld message\n"
+    mock_gitea.get_json.return_value = [{"id": 456, "body": existing_body}]
+    mock_gitea.comment_url.return_value = "repos/owner/repo/issues/comments/456"
+    mock_comment_api = commenter_setup["comment_api"].return_value
+    mock_comment_api.comment_find.return_value = ({"id": 456, "comment": existing_body}, {"state": "failed"})
+    mock_comment_api.add_marker.return_value = "<!-- openqa state=passed -->\n\nNew message"
+
+    mock_args.dry = False
+    c = Commenter(mock_args, submissions=[])
+    c.gitea_comment(mock_git_sub, "New message", "passed")
+
+    mock_gitea.patch_json.assert_called_once()
+    assert mock_gitea.patch_json.call_args[0][2]["body"] == (f"<!-- openqa -->\n\n{warning}\n\nNew message\n")
+
+
+@pytest.mark.usefixtures("commenter_setup")
+def test_gitea_comment_similar_ignores_trailing_newline(
+    mock_args: Namespace,
+    mock_git_sub: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+    commenter_setup: dict[str, MagicMock],
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="bot.commenter")
+    mock_gitea = commenter_setup["gitea"]
+    existing_body = "<!-- openqa state=passed -->\n\nSome message\n"
+    mock_gitea.get_json.return_value = [{"id": 456, "body": existing_body}]
+    mock_comment_api = commenter_setup["comment_api"].return_value
+    mock_comment_api.comment_find.return_value = ({"id": 456, "comment": existing_body}, {"state": "passed"})
+    mock_comment_api.add_marker.return_value = "<!-- openqa state=passed -->\n\nSome message"
+
+    c = Commenter(mock_args, submissions=[])
+    c.gitea_comment(mock_git_sub, "Some message", "passed")
+
+    assert "Comment skipped: Previous comment is too similar" in caplog.text
+    assert not mock_gitea.patch_json.called
+
+
+@pytest.mark.usefixtures("commenter_setup")
+def test_gitea_comment_similar_with_warning_is_skipped(
+    mock_args: Namespace,
+    mock_git_sub: MagicMock,
+    commenter_setup: dict[str, MagicMock],
+) -> None:
+    mock_gitea = commenter_setup["gitea"]
+    warning = "⚠️ **This pull request is currently not synchronized to the QEM Dashboard:**\n> No packages found"
+    existing_body = f"<!-- openqa state=passed -->\n\n{warning}\n\nSome message\n"
+    mock_gitea.get_json.return_value = [{"id": 456, "body": existing_body}]
+    mock_comment_api = commenter_setup["comment_api"].return_value
+    mock_comment_api.comment_find.return_value = ({"id": 456, "comment": existing_body}, {"state": "passed"})
+    mock_comment_api.add_marker.return_value = "<!-- openqa state=passed -->\n\nSome message"
+
+    c = Commenter(mock_args, submissions=[])
+    c.gitea_comment(mock_git_sub, "Some message", "passed")
+
+    assert not mock_gitea.patch_json.called
 
 
 @pytest.mark.usefixtures("commenter_setup")

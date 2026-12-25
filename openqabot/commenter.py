@@ -13,6 +13,7 @@ from openqabot import config
 from openqabot.errors import EmptyCommentError, NoResultsError
 
 from .loader import gitea
+from .loader.gitea_feedback import preserve_warning
 from .loader.qem import get_aggregate_results, get_submission_results
 from .openqa import OpenQAInterface
 from .osclib.comments import CommentAPI, add_marker, truncate
@@ -171,16 +172,21 @@ class Commenter:
             log.warning("Submission %s has no project, skipping Gitea comment", sub)
             return
 
-        # Add a marker so we can find our own comments later
-        msg = add_marker(msg, "openqa", {"state": state})
-
         comments = gitea.iter_gitea_items(gitea.comments_url(sub.project, sub.id), self.gitea_token)
         formatted = {str(c["id"]): {"id": c["id"], "comment": c["body"]} for c in comments}
         comment, info = self.commentapi.comment_find(formatted, "openqa")
 
+        previous = comment["comment"] if comment else ""
+        msg = preserve_warning(add_marker(msg, "openqa", {"state": state}), previous)
+
         # To prevent spam, assume same state/result
         # and number of lines in message is a duplicate message
-        if comment and info and info.get("state") == state and comment["comment"].count("\n") == msg.count("\n"):
+        if (
+            comment
+            and info
+            and info.get("state") == state
+            and comment["comment"].strip().count("\n") == msg.strip().count("\n")
+        ):
             log.debug("Comment skipped: Previous comment is too similar")
             return
 
@@ -194,7 +200,7 @@ class Commenter:
         if comment is None:
             gitea.post_json(gitea.comments_url(sub.project, sub.id), self.gitea_token, {"body": msg})
         else:
-            gitea.patch_json(f"repos/{sub.project}/issues/comments/{comment['id']}", self.gitea_token, {"body": msg})
+            gitea.patch_json(gitea.comment_url(sub.project, comment["id"]), self.gitea_token, {"body": msg})
 
     def summarize_message(
         self, sub: CommentableProtocol, builds: set[BuildIdentifier], jobs: list[dict[str, Any]]
