@@ -10,6 +10,7 @@ import pytest
 from pytest_mock import MockerFixture
 
 from openqabot.loader import gitea
+from openqabot.loader.obs import BuildLookup
 from openqabot.types.pullrequest import PullRequest
 
 
@@ -24,9 +25,9 @@ def test_make_submission_from_gitea_pr_dry(mocker: MockerFixture) -> None:
     assert pr is not None
     mocker.patch("openqabot.loader.gitea.read_json_file", return_value=[])
 
-    def mock_add_comments(incident: dict, _comments: list, *, fake_data: bool) -> set[str]:
+    def mock_add_comments(incident: dict, _comments: list, *, fake_data: bool) -> BuildLookup:
         incident["channels"] = [1]
-        return set()
+        return BuildLookup()
 
     mocker.patch("openqabot.loader.gitea.add_comments_and_referenced_build_results", side_effect=mock_add_comments)
 
@@ -72,10 +73,10 @@ def test_make_submission_from_gitea_pr_skips(mocker: MockerFixture, caplog: pyte
     caplog.clear()
     mocker.patch("openqabot.loader.gitea.is_build_acceptable_and_log_if_not", return_value=False)
 
-    def mock_add_comments(incident: dict, _comments: list, *, fake_data: bool) -> set[str]:
+    def mock_add_comments(incident: dict, _comments: list, *, fake_data: bool) -> BuildLookup:
         incident["channels"] = [1]
         incident["failed_or_unpublished_packages"] = ["some-package"]
-        return set()
+        return BuildLookup()
 
     mocker.patch("openqabot.loader.gitea.add_comments_and_referenced_build_results", side_effect=mock_add_comments)
     res = gitea.make_submission_from_gitea_pr(
@@ -112,9 +113,9 @@ def test_make_submission_from_gitea_pr_dry_other_number_passes(mocker: MockerFix
     mocker.patch("openqabot.loader.gitea.iter_gitea_items", return_value=[])
     mocker.patch("openqabot.loader.gitea.add_reviews", return_value=1)
 
-    def mock_add_chan(inc: dict, *_: Any, **__: Any) -> set[str]:
+    def mock_add_chan(inc: dict, *_: Any, **__: Any) -> BuildLookup:
         inc["channels"].append("chan")
-        return set()
+        return BuildLookup()
 
     mocker.patch("openqabot.loader.gitea.add_comments_and_referenced_build_results", side_effect=mock_add_chan)
 
@@ -267,10 +268,10 @@ def test_make_submission_from_gitea_pr_unreadable_obs_results(mocker: MockerFixt
 
     mocker.patch("openqabot.loader.gitea.add_packages_from_files", side_effect=mock_add_packages)
 
-    def mock_add_build_results(submission: dict, _urls: list[str], *, fake_data: bool) -> set[str]:
+    def mock_add_build_results(submission: dict, _urls: list[str], *, fake_data: bool) -> BuildLookup:
         submission["failed_or_unpublished_packages"] = ["proj"]
         submission["successful_packages"] = []
-        return {"proj"}
+        return BuildLookup(unreadable_projects={"proj"})
 
     mocker.patch("openqabot.loader.gitea.add_build_results", side_effect=mock_add_build_results)
 
@@ -432,6 +433,16 @@ def test_skip_reason_names_an_unreadable_project_instead_of_obs_repo_type(
             gitea.SkipState.PENDING,
             id="nothing-built-yet",
         ),
+        pytest.param(
+            [],
+            False,
+            [],
+            ["proj"],
+            False,
+            "qem-bot could not read the OBS build results of this pull request.",
+            gitea.SkipState.PENDING,
+            id="unreadable-build-results-with-tolerated-failures",
+        ),
     ],
 )
 def test_skip_reason(
@@ -454,4 +465,54 @@ def test_skip_reason(
             submission, 123, only_successful_builds=only_successful_builds, unreadable_projects=unreadable
         )
         == expected_reason
+    )
+
+
+def test_skip_reason_reports_filtered_channels_as_blocked(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="bot.loader.gitea")
+    submission = {
+        "project": "owner/repo",
+        "channels": [],
+        "failed_or_unpublished_packages": [],
+        "successful_packages": [],
+    }
+
+    reason = gitea._skip_reason(  # ruff: ignore[private-member-access]
+        submission, 123, only_successful_builds=True, any_results=True
+    )
+
+    assert reason == gitea.SkipReason(
+        "qem-bot found build results for this pull request, but none for a configured openQA channel.",
+        gitea.SkipState.BLOCKED,
+    )
+    assert "OBS_REPO_TYPE" in caplog.text
+
+
+def test_make_submission_from_gitea_pr_filtered_channel(mocker: MockerFixture) -> None:
+    pr = PullRequest.from_json({
+        "number": 123,
+        "state": "open",
+        "url": "url",
+        "base": {"repo": {"full_name": "owner/repo", "name": "repo"}},
+    })
+    assert pr is not None
+    mocker.patch("openqabot.loader.gitea._fetch_details", return_value=([{"state": "APPROVED"}], [], []))
+    mocker.patch("openqabot.loader.gitea.add_reviews", return_value=1)
+
+    def mock_add_packages(submission: dict, *_: Any, **__: Any) -> None:
+        submission["packages"] = ["pkg"]
+
+    mocker.patch("openqabot.loader.gitea.add_packages_from_files", side_effect=mock_add_packages)
+    mocker.patch(
+        "openqabot.loader.gitea.add_comments_and_referenced_build_results",
+        return_value=BuildLookup(any_results=True),
+    )
+
+    res = gitea.make_submission_from_gitea_pr(
+        pr, {}, only_successful_builds=True, only_requested_prs=False, fake_data=False
+    )
+
+    assert res.skipped == gitea.SkipReason(
+        "qem-bot found build results for this pull request, but none for a configured openQA channel.",
+        gitea.SkipState.BLOCKED,
     )

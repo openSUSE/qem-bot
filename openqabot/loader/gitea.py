@@ -22,7 +22,7 @@ from lxml import etree  # ty: ignore[unresolved-import]
 from openqabot import config
 from openqabot.errors import FetchPullRequestsError
 from openqabot.loader.fixtures import read_utf8, read_xml
-from openqabot.loader.obs import add_build_results
+from openqabot.loader.obs import BuildLookup, add_build_results
 from openqabot.loader.smelt import get_gitea_update_data
 from openqabot.types.pullrequest import NO_QE_LABEL, PullRequest
 from openqabot.types.submission_key import SubmissionKey
@@ -388,16 +388,16 @@ def add_comments_and_referenced_build_results(
     comments: list[Any],
     *,
     fake_data: bool,
-) -> set[str]:
+) -> BuildLookup:
     """Find and process build result URLs from bot comments on a PR.
 
-    Return the OBS projects whose build results could not be read.
+    Return what reading those build results found.
     """
     bot_comments = [
         comment for comment in comments if comment["user"]["username"] == config.settings.git_obs_staging_bot_user
     ]
     if not bot_comments:
-        return set()
+        return BuildLookup()
 
     obs_urls = {url for comment in bot_comments for url in URL_FINDALL_REGEX.findall(comment["body"])}
 
@@ -408,7 +408,7 @@ def add_comments_and_referenced_build_results(
         SubmissionKey.from_submission_dict(submission),
         config.settings.git_obs_staging_bot_user,
     )
-    return set()
+    return BuildLookup()
 
 
 def add_packages_from_patchinfo(
@@ -534,6 +534,7 @@ def _skip_reason(
     *,
     only_successful_builds: bool,
     unreadable_projects: Collection[str] = (),
+    any_results: bool = False,
 ) -> SkipReason | None:
     """Return what keeps the submission off the dashboard, or None when it can be synced."""
     key = SubmissionKey.gitea(submission["project"], number)
@@ -554,9 +555,14 @@ def _skip_reason(
     failed = _real_failures(submission, unreadable)
     if only_successful_builds and failed:
         return SkipReason("At least one package of this submission is not built and published successfully.")
-    if only_successful_builds and unreadable:
+    if unreadable:
         return SkipReason("qem-bot could not read the OBS build results of this pull request.", SkipState.PENDING)
     if not submission["channels"]:
+        if any_results:
+            return SkipReason(
+                "qem-bot found build results for this pull request, but none for a configured openQA channel.",
+                SkipState.BLOCKED,
+            )
         return SkipReason("qem-bot found no published build results for this pull request yet.", SkipState.PENDING)
     return SkipReason("No package of this submission is built and published yet.", SkipState.PENDING)
 
@@ -592,10 +598,14 @@ def _build_submission_record(
         msg = "No patchinfo found in this pull request, so it is not treated as a maintenance submission."
         return EvaluatedPR(pr, comments, skipped=SkipReason(msg))
 
-    unreadable = add_comments_and_referenced_build_results(submission, comments, fake_data=fake_data)
+    lookup = add_comments_and_referenced_build_results(submission, comments, fake_data=fake_data)
 
     if reason := _skip_reason(
-        submission, pr.number, only_successful_builds=only_successful_builds, unreadable_projects=unreadable
+        submission,
+        pr.number,
+        only_successful_builds=only_successful_builds,
+        unreadable_projects=lookup.unreadable_projects,
+        any_results=lookup.any_results,
     ):
         return EvaluatedPR(pr, comments, skipped=reason)
 

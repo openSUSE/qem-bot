@@ -25,6 +25,19 @@ SKIPPED_WARNING_REGEX = re.compile(rf"^\W*{re.escape(SKIPPED_WARNING_TITLE)}\s*\
 SYNCHRONIZED_TEXT = "This pull request is synchronized to the QEM Dashboard."
 
 
+def preserve_warning(body: str, previous: str) -> str:
+    """Return body with the skip warning block of previous kept before its content."""
+    marker = marker_of(body, "openqa")
+    previous_marker = marker_of(previous, "openqa")
+    if marker is None or previous_marker is None:
+        return body
+    match = SKIPPED_WARNING_REGEX.search(previous[previous_marker.end() :])
+    if match is None:
+        return body
+    warning = match.group(0).strip()
+    return f"{body[: marker.end()]}\n\n{warning}\n\n{body[marker.end() :].strip()}\n"
+
+
 def _warning_text(reason: str) -> str:
     """Return the warning block that quotes why a PR is not synchronized."""
     return f"⚠️ {SKIPPED_WARNING_TITLE}\n> {reason}"

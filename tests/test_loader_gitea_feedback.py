@@ -280,3 +280,36 @@ def test_update_skipped_warnings_is_best_effort(mocker: MockerFixture, caplog: p
     gitea_feedback.update_skipped_warnings(evaluated, {"token": "t"}, dry=False)
 
     assert caplog.text.count("Could not update the comment of PR git:owner/repo:123") == len(evaluated)
+
+
+@pytest.mark.parametrize(
+    ("body", "previous", "expected"),
+    [
+        pytest.param(
+            f"{OPENQA_MARKER}\n\nNew message",
+            f"{OPENQA_MARKER}\n\n{WARNING}\n\nOld message",
+            f"{OPENQA_MARKER}\n\n{WARNING}\n\nNew message\n",
+            id="warning-is-carried-before-the-new-content",
+        ),
+        pytest.param(
+            f"{OPENQA_MARKER}\n\nNew message",
+            f"{OPENQA_MARKER}\n\nOld message",
+            f"{OPENQA_MARKER}\n\nNew message",
+            id="comment-without-warning-is-unchanged",
+        ),
+        pytest.param(
+            f"{OPENQA_MARKER}\n\nNew message",
+            "Old message",
+            f"{OPENQA_MARKER}\n\nNew message",
+            id="previous-without-marker-is-ignored",
+        ),
+        pytest.param(
+            "New message",
+            f"{OPENQA_MARKER}\n\n{WARNING}\n\nOld message",
+            "New message",
+            id="body-without-marker-is-unchanged",
+        ),
+    ],
+)
+def test_preserve_warning(body: str, previous: str, expected: str) -> None:
+    assert gitea_feedback.preserve_warning(body, previous) == expected
