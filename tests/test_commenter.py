@@ -171,6 +171,24 @@ def test_commenter_call_passed_jobs(
 
 
 @pytest.mark.usefixtures("commenter_setup")
+def test_commenter_call_names_the_failing_submission(
+    mocker: MockerFixture,
+    mock_args: Namespace,
+    mock_smelt_sub: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One failing incident is logged by name before the error propagates out of the pool."""
+    caplog.set_level(logging.ERROR, logger="bot.commenter")
+    mocker.patch.object(Commenter, "comment_on_submission", side_effect=RuntimeError("boom"))
+
+    c = Commenter(mock_args, submissions=[mock_smelt_sub])
+
+    with pytest.raises(RuntimeError, match="boom"):
+        c()
+    assert "Commenting failed for" in caplog.text
+
+
+@pytest.mark.usefixtures("commenter_setup")
 def test_osc_comment_no_request(
     mock_args: Namespace,
     mock_smelt_sub: MagicMock,
