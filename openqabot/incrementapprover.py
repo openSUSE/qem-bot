@@ -381,6 +381,13 @@ class IncrementApprover:
         self, config_inc: IncrementConfig, build_info: BuildInfo, request_id: int
     ) -> ScheduleParams:
         """Prepare scheduling parameters for a build."""
+        params, _priority = self._make_scheduling_parameters(config_inc, build_info, request_id)
+        return params
+
+    def _make_scheduling_parameters(
+        self, config_inc: IncrementConfig, build_info: BuildInfo, request_id: int
+    ) -> tuple[ScheduleParams, int]:
+        """Prepare scheduling parameters and the included update priority for a build."""
         base_params = {
             "DISTRI": build_info.distri,
             "VERSION": build_info.version,
@@ -399,6 +406,7 @@ class IncrementApprover:
         extra_params = []
         relevant_diff = set()
         has_reference_diff = False
+        included_priority = 0
         for channel, refpath in config_inc.reference_repos.items():
             channel_url = repo_template.format(channel=channel, version=build_info.version, arch=build_info.arch)
             increment_repos.append(param_url + channel_url)
@@ -423,9 +431,10 @@ class IncrementApprover:
                 channel=build_info.product, version=build_info.version, arch=build_info.arch
             )
         if has_reference_diff:
-            base_params["_PRIORITY"] = increment_priority(build_info, relevant_diff)
+            included_priority, openqa_priority = increment_priority(build_info, relevant_diff)
+            base_params["_PRIORITY"] = openqa_priority
         base_params.update(config_inc.settings)
-        return unique_dicts([merge_dicts(base_params, p) for p in extra_params])
+        return unique_dicts([merge_dicts(base_params, p) for p in extra_params]), included_priority
 
     def schedule_openqa_jobs(self, build_info: BuildInfo, params: ScheduleParams) -> int:
         """Schedule jobs on openQA."""
@@ -484,11 +493,12 @@ class IncrementApprover:
         approval_status: ApprovalStatus,
     ) -> int:
         """Process a single build and update its approval status."""
-        params = self.make_scheduling_parameters(config_inc, build_info, cast("int", request.reqid))
+        params, included_priority = self._make_scheduling_parameters(config_inc, build_info, cast("int", request.reqid))
 
         if not params:
             log.info("Skipping %s for %s, filtered out via 'packages' or 'archs' setting", config_inc, build_info)
             return 0
+        approval_status.priority = max(approval_status.priority, included_priority)
 
         def _k(p: dict[str, str]) -> tuple[str, str, str, str, str, str]:
             return p["DISTRI"], p["VERSION"], p["FLAVOR"], p["ARCH"], p["BUILD"], p.get("PRODUCT", "")

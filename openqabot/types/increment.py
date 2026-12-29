@@ -97,6 +97,7 @@ class ApprovalStatus:
     jobs: list[dict[str, Any]]
     obs_url: str
     collected_jobs: list[dict[str, Any]] = field(default_factory=list)
+    priority: int = 0
 
     def add(
         self,
