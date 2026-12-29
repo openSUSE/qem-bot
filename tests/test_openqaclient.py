@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Test OpenQA Client."""
 
+import json
 import logging
 import re
 from typing import Any, cast
@@ -46,6 +47,69 @@ def fake_responses_failing_job_update() -> None:
         status=404,
         match=[matchers.json_params_matcher({"obsolete": True})],
     )
+
+
+@pytest.mark.parametrize(
+    ("return_or_schedule", "setting_enabled", "expect_flag"),
+    [
+        (False, True, False),
+        (True, False, False),
+        (True, True, True),
+    ],
+)
+@responses.activate
+def test_post_iso_return_or_schedule_flag(
+    mocker: MockerFixture,
+    fake_openqa_url: str,
+    *,
+    return_or_schedule: bool,
+    setting_enabled: bool,
+    expect_flag: bool,
+) -> None:
+    mocker.patch.object(settings, "return_or_schedule", new=setting_enabled)
+    responses.add(responses.POST, re.compile(fake_openqa_url), json={"scheduled_product_id": 42}, status=200)
+    client = oQAI()
+    client.retries = 0
+    result = client.post_iso({"foo": "bar"}, return_or_schedule=return_or_schedule)
+    assert result == {"scheduled_product_id": 42}
+    assert responses.calls
+    body = str(responses.calls[0].request.body)
+    assert ("_RETURN_OR_SCHEDULE=1" in body) is expect_flag
+
+
+def test_post_iso_reused_error_is_returned(caplog: pytest.LogCaptureFixture, mocker: MockerFixture) -> None:
+    caplog.set_level(logging.INFO, logger="bot.openqa")
+    mocker.patch.object(settings, "return_or_schedule", new=True)
+    client = oQAI()
+    client.retries = 0
+    reused = {
+        "scheduled_product_id": 7,
+        "reused": True,
+        "status": "fatal_error",
+        "error": "no templates found for product sle-16.0-x86_64",
+    }
+    error = RequestError("POST", "no.where", 400, json.dumps(reused))
+    with patch("openqabot.openqa.OpenQA_Client.openqa_request", side_effect=error):
+        result = client.post_iso({"foo": "bar"}, return_or_schedule=True)
+    assert result == reused
+    assert any("openQA reused scheduled product 7" in msg for msg in caplog.messages)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "not json",
+        "[]",
+        json.dumps({"reused": False}),
+    ],
+)
+def test_post_iso_unusable_error_payload_raises(mocker: MockerFixture, text: str) -> None:
+    mocker.patch.object(settings, "return_or_schedule", new=True)
+    client = oQAI()
+    client.retries = 0
+    error = RequestError("POST", "no.where", 400, text)
+    with patch("openqabot.openqa.OpenQA_Client.openqa_request", side_effect=error), pytest.raises(PostOpenQAError):
+        client.post_iso({"foo": "bar"}, return_or_schedule=True)
 
 
 @responses.activate
