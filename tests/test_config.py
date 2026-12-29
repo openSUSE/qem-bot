@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from pydantic import ValidationError
 
 import openqabot.config as cfg
 from openqabot.config import Settings, get_default_obs_url
@@ -72,6 +73,12 @@ def test_cli_envvars_covered_by_settings() -> None:
     config_aliases = _keyword_str_values(ast.parse(Path("openqabot/config.py").read_text(encoding="utf-8")), "alias")
     missing = cli_envvars - config_aliases
     assert not missing, f"envvars in args.py missing from config.py Settings: {missing}"
+
+
+def test_max_workers_must_be_positive() -> None:
+    """A zero or negative worker count fails at configuration, not inside a thread pool."""
+    with pytest.raises(ValidationError):
+        Settings(QEM_BOT_MAX_WORKERS="0")
 
 
 def test_obs_web_url_property(monkeypatch: pytest.MonkeyPatch) -> None:

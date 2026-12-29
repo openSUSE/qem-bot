@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from logging import getLogger
 from pprint import pformat
 from typing import TYPE_CHECKING, Any
@@ -48,8 +49,17 @@ class Commenter:
         if any(not sub.is_gitea for sub in self.submissions):
             config.load_osc_config()
 
-        for sub in self.submissions:
-            self.comment_on_submission(sub)
+        with ThreadPoolExecutor(max_workers=config.settings.max_workers) as executor:
+            futures = {executor.submit(self.comment_on_submission, sub): sub for sub in self.submissions}
+            for future in as_completed(futures):
+                try:
+                    future.result()
+                except Exception:
+                    # log the incident before shutdown waits for the running ones,
+                    # and cancel submissions that have not started yet
+                    log.exception("Commenting failed for %s", futures[future])
+                    executor.shutdown(wait=True, cancel_futures=True)
+                    raise
 
         return 0
 
