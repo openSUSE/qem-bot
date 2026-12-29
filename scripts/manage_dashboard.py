@@ -21,7 +21,7 @@ except ImportError:
 app = typer.Typer(help="Manage local qem-dashboard environment for integration testing")
 
 
-def run_command(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:  # ruff: ignore[missing-type-kwargs]
+def run_command(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:  # ruff: ignore[unannotated-kwargs]
     """Run a subprocess command and return the result."""
     check_result = kwargs.pop("check", True)
     return subprocess.run(cmd, check=check_result, **kwargs)  # ruff: ignore[subprocess-without-shell-equals-true]

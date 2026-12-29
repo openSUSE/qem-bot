@@ -476,7 +476,7 @@ def test_aggregate_compute_repohash_changes_on_input_modification(
     sub2_baseline.revisions_with_fallback.return_value = "rev2"
     baseline_issues = {"issue1": ProdVer("product", "12"), "issue2": ProdVer("product", "12")}
 
-    baseline_hash = Aggregate._compute_repohash(  # noqa: SLF001
+    baseline_hash = Aggregate._compute_repohash(  # ruff: ignore[private-member-access]
         defaultdict(list, {"issue1": [sub1], "issue2": [sub2_baseline]}),
         {"PUBLIC_CLOUD_IMAGE_ID": "ami-123"},
         "x86_64",
@@ -486,7 +486,7 @@ def test_aggregate_compute_repohash_changes_on_input_modification(
     sub2_test = submission_mock(2)
     sub2_test.revisions_with_fallback.return_value = rev2_value
 
-    test_hash = Aggregate._compute_repohash(  # noqa: SLF001
+    test_hash = Aggregate._compute_repohash(  # ruff: ignore[private-member-access]
         defaultdict(list, {"issue1": [sub1], "issue2": [sub2_test]}),
         {"PUBLIC_CLOUD_IMAGE_ID": pc_image_id},
         "x86_64",

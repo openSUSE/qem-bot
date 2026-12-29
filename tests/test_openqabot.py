@@ -9,6 +9,7 @@ import os
 from argparse import Namespace
 from concurrent.futures import Future
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NoReturn
 from urllib.parse import ParseResult, urlparse
 
@@ -163,7 +164,7 @@ def mock_openqa_exception(mocker: MockerFixture) -> Any:
         def __init__(self, *_args: Any, **_kwargs: Any) -> None:
             pass
 
-        def post_iso(self, *_args: Any, **_kwargs: Any) -> NoReturn:  # ruff: ignore[no-self-use]
+        def post_iso(self, *_args: Any, **_kwargs: Any) -> NoReturn:  # ruff: ignore[unused-self]
             raise PostOpenQAError
 
     return mocker.patch("openqabot.openqabot.OpenQAInterface", FakeClient)
@@ -433,7 +434,8 @@ def test_main_success(mocker: MockerFixture) -> None:
 def test_main_retry_success(mocker: MockerFixture) -> None:
     mocker.patch.object(settings, "app_max_retries", 3)
     mocker.patch.object(settings, "app_backoff_factor", 1)
-    mock_sleep = mocker.patch("openqabot.main.time.sleep")
+    mock_sleep = mocker.Mock()
+    mocker.patch.object(main_module, "time", SimpleNamespace(sleep=mock_sleep))
 
     call_count = 0
 
@@ -457,7 +459,8 @@ def test_main_gives_up_with_clear_error(mocker: MockerFixture) -> None:
     mocker.patch.object(settings, "app_max_retries", 2)
     mocker.patch.object(settings, "app_backoff_factor", 0)
     mocker.patch.object(settings, "app_same_error_limit", 5)
-    mock_sleep = mocker.patch("openqabot.main.time.sleep")
+    mock_sleep = mocker.Mock()
+    mocker.patch.object(main_module, "time", SimpleNamespace(sleep=mock_sleep))
 
     def side_effect() -> None:
         msg = "persistent failure"
@@ -502,7 +505,7 @@ def test_main_exception_limit_reraise(mocker: MockerFixture) -> None:
     mocker.patch.object(settings, "app_max_retries", 15)
     mocker.patch.object(settings, "app_backoff_factor", 0)
     mocker.patch.object(settings, "app_same_error_limit", 2)
-    mocker.patch("openqabot.main.time.sleep")
+    mocker.patch.object(main_module, "time", SimpleNamespace(sleep=mocker.Mock()))
 
     def side_effect() -> None:
         msg = "Persistent error"

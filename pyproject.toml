@@ -121,7 +121,7 @@ extend-select =[
     "PGH",
     "ARG",
     "RUF0",
-    "RUF100",
+    "unused-suppression-comment",
     "ANN",
     "S", # https://docs.astral.sh/ruff/rules/#flake8-bandit-s
     "FBT", # https://docs.astral.sh/ruff/rules/#flake8-boolean-trap-fbt
@@ -151,12 +151,12 @@ extend-select =[
 ]
 
 ignore = [
-    "incorrect-blank-line-before-class",
+    "incorrect-blank-line-before-class-docstring",
     "len-test",  # use-implicit-booleaness-not-len (name is non-obvious)
-    "multi-line-summary-second-line",
+    "multiline-docstring-summary-on-first-line",
     "too-many-public-methods",
-    "docstring-missing-returns",
-    "docstring-missing-exception",
+    "missing-docstring-returns-section",
+    "undocumented-raised-exception",
     "missing-trailing-comma",
 ]
 
@@ -164,7 +164,7 @@ ignore = [
 max-complexity = 9
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["magic-value-comparison", "any-type", "too-many-arguments", "assert", "hardcoded-password-string", "hardcoded-password-func-arg", "too-many-positional-arguments", "undocumented-public-function", "invalid-rule-code"]
+"tests/*" = ["magic-value-comparison", "any-type", "too-many-parameters", "assert", "hardcoded-password-string", "hardcoded-password-argument", "too-many-positional-parameters", "undocumented-public-function", "unknown-rule-in-suppression-comment"]
 
 [tool.ruff.format]
 # Enable reformatting of code snippets in docstrings.

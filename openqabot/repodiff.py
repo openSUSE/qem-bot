@@ -178,7 +178,7 @@ class RepoDiff:
         return RepoDiff.decompress(repo_data_file, repo_data_raw)
 
     @staticmethod
-    def _extract_package(elem: Any) -> Package | None:  # noqa: ANN401
+    def _extract_package(elem: Any) -> Package | None:  # ruff: ignore[any-type]
         """Extract a single rpm package from an XML element."""
         if elem.get("type") != "rpm":
             return None
@@ -217,7 +217,7 @@ class RepoDiff:
 
     @staticmethod
     def _parse_packages_from_element(
-        repo_data: Any,  # noqa: ANN401 - lxml _Element is dynamic and has no public standard type
+        repo_data: Any,  # ruff: ignore[any-type] - lxml _Element is dynamic and has no public standard type
     ) -> defaultdict[str, set[Package]]:
         packages_by_arch = defaultdict(set)
         for package in repo_data.iterfind(package_tag):
