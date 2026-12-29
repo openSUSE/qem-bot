@@ -123,6 +123,45 @@ def test_single_submission_not_ok_not_approved(caplog: pytest.LogCaptureFixture,
     assert any(c.args[0].rr == 100 for c in mock_comment.call_args_list)
 
 
+def test_increment_row_is_not_approved(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, logger="bot.approver")
+    increment = {
+        "number": 211815,
+        "project": "SUSE:PI:211815",
+        "type": "increment",
+        "rr_number": 211815,
+        "inReview": True,
+        "inReviewQAM": True,
+        "isActive": True,
+        "approved": False,
+        "embargoed": False,
+        "channels": [],
+        "packages": ["SLES-15-SP5"],
+        "emu": False,
+        "url": "https://build.suse.de/request/show/211815",
+    }
+
+    def mock_get_json(url: str, **_kwargs: Any) -> Any:
+        if url == "api/incidents":
+            return [increment]
+        if url == f"api/incident_settings/{increment['number']}":
+            return [{"id": 1, "withAggregate": False, "settings": {"DISTRI": "sle", "BUILD": ":211815:x"}}]
+        if url == "api/jobs/incident/1":
+            return [{"job_id": 100001, "status": "passed"}]
+        if url == f"api/update_settings/{increment['number']}":
+            return []
+        raise AssertionError(url)
+
+    mocker.patch("openqabot.loader.qem.dashboard.get_json", side_effect=mock_get_json)
+    mocker.patch("openqabot.approver.config.load_osc_config")
+    mock_approve = mocker.patch("openqabot.approver.approve_obs_request", return_value=True)
+    args = Namespace(dry=False, token="123", all_submissions=False, incident=None, gitea_token=None, comment=False)
+
+    assert Approver(args)() == 0
+    mock_approve.assert_not_called()
+    assert "* increment:211815" not in caplog.messages
+
+
 @responses.activate
 @with_fake_qem("NoResultsError isn't raised")
 @pytest.mark.usefixtures("fake_single_submission_mocks")

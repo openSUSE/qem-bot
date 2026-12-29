@@ -27,6 +27,14 @@ if TYPE_CHECKING:
 
 log = getLogger("bot.loader.qem")
 
+INCREMENT_TYPE = "increment"
+
+
+def _is_increment(incident: dict[str, Any]) -> bool:
+    """Return whether a dashboard incident is a product increment."""
+    return incident.get("type") == INCREMENT_TYPE
+
+
 #: Columns of the dashboard's ``api/jobs`` schema. Anything else in a result
 #: (e.g. ``submission_id``/``submission_type``, which only drive log messages)
 #: is not part of the request body.
@@ -140,6 +148,8 @@ class SubReq(NamedTuple):
         ``SubReq`` without a ``Submission``: dropping it would silently remove
         a real approval from the batch.
         """
+        if _is_increment(d):
+            return None
         try:
             number = d["number"]
             rr_number = d["rr_number"]
@@ -239,7 +249,7 @@ def get_submissions(submission: str | None = None) -> list[Submission]:
     if "error" in submissions:
         raise LoaderQemError(submissions)
 
-    return [sub for s in submissions if (sub := Submission.create(s))]
+    return [sub for s in submissions if not _is_increment(s) if (sub := Submission.create(s))]
 
 
 def get_active_submissions(submission_type: str | None = None) -> Sequence[tuple[int, str, str]]:
@@ -256,6 +266,8 @@ def get_active_submissions(submission_type: str | None = None) -> Sequence[tuple
 
     active: set[tuple[int, str, str]] = set()
     for incident in data:
+        if _is_increment(incident):
+            continue
         try:
             active.add((incident["number"], incident["project"], incident["type"]))
         except KeyError as e:
