@@ -288,6 +288,20 @@ def test_failed_settings_skips_jobs_for_that_variant(mocker: MockerFixture) -> N
     assert [call.args[0] for call in mock_put.call_args_list] == ["api/incident_settings"]
 
 
+@pytest.mark.parametrize("state", ["scheduled", "assigned", "setup", "running", "uploading"])
+def test_pending_openqa_states_are_published_as_waiting(mocker: MockerFixture, state: str) -> None:
+    mocker.patch("openqabot.incrementpublish.dashboard.get_json", return_value=[])
+    mock_put = mocker.patch("openqabot.incrementpublish.dashboard.put")
+    mock_put.side_effect = lambda route, **_kwargs: (
+        _response(json_data={"id": 100}) if route == "api/incident_settings" else _response()
+    )
+    mocker.patch("openqabot.incrementpublish.dashboard.patch", return_value=_response())
+
+    assert IncrementPublisher([_status(jobs=[_job(1, state)])])() is True
+    job_call = next(call for call in mock_put.call_args_list if call.args[0] == "api/jobs")
+    assert job_call.kwargs["json"]["status"] == "waiting"
+
+
 def test_time_budget_stops_publication(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:
     mock_patch = mocker.patch("openqabot.incrementpublish.dashboard.patch")
 

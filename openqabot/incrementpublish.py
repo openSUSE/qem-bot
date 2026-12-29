@@ -27,7 +27,7 @@ INCREMENT_TYPE = "increment"
 PUBLISH_FAILURE_EXIT_CODE = 75
 PUBLISH_TIME_BUDGET_SECONDS = 60.0
 MAX_FAILED_WRITES = 3
-PENDING_STATES = {"scheduled", "running", "waiting"}
+PENDING_STATES = {"scheduled", "assigned", "setup", "running", "uploading"}
 JOB_STATUS_PRIORITY = {"failed": 0, "stopped": 1, "waiting": 2, "passed": 3}
 
 
