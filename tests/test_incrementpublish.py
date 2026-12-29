@@ -61,6 +61,7 @@ def _status(
     packages: set[str] | None = None,
     project: str = "OBS:PROJECT:TEST",
     request_id: int = 42,
+    obs_url: str = "",
 ) -> ApprovalStatus:
     return ApprovalStatus(
         cast("osc.core.Request", Namespace(reqid=request_id)),
@@ -69,7 +70,7 @@ def _status(
         processed_jobs=set(),
         builds=set(),
         jobs=[],
-        obs_url="",
+        obs_url=obs_url,
         publish=publish,
         collected_jobs=jobs or [],
         approved=approved,
@@ -125,7 +126,7 @@ def test_publication_syncs_requests_settings_and_jobs(mocker: MockerFixture) -> 
     mock_get = mocker.patch("openqabot.incrementpublish.dashboard.get_json")
     mock_get.side_effect = [
         [{"id": 7}],
-        [{"job_id": 3}, {"job_id": 99}],
+        [{"job_id": 3}, {"job_id": 99}, {"job_id": 98, "obsolete": True}],
     ]
     mock_put = mocker.patch("openqabot.incrementpublish.dashboard.put")
     mock_put.side_effect = lambda route, **_kwargs: (
@@ -140,7 +141,7 @@ def test_publication_syncs_requests_settings_and_jobs(mocker: MockerFixture) -> 
         _job(3, "failed"),
         _job(2, "incomplete"),
         _job(1, "scheduled"),
-        _job(5, "running", arch="aarch64", name=None, group=None, group_id=None),
+        _job(5, "running", arch="aarch64"),
     ]
     status = _status(jobs=jobs, approved=True, priority=780, packages={"SLES-16.0"})
 
@@ -179,10 +180,10 @@ def test_publication_syncs_requests_settings_and_jobs(mocker: MockerFixture) -> 
     assert job_payloads[4]["status"] == "passed"
     assert job_payloads[5] == {
         "incident_settings": 101,
-        "name": "Unknown",
-        "job_group": "Unknown",
+        "name": "job-5",
+        "job_group": "Maintenance: SLES 16 Core Incidents",
         "job_id": 5,
-        "group_id": 0,
+        "group_id": 10,
         "status": "waiting",
         "distri": "sle",
         "flavor": "Online-Increments",
@@ -193,6 +194,25 @@ def test_publication_syncs_requests_settings_and_jobs(mocker: MockerFixture) -> 
     obsolete_call = mock_patch.call_args_list[1]
     assert obsolete_call.args[0] == "api/jobs/99"
     assert obsolete_call.kwargs["json"] == {"obsolete": True}
+
+
+def test_publication_skips_jobs_without_group_metadata(mocker: MockerFixture) -> None:
+    mocker.patch("openqabot.incrementpublish.dashboard.get_json", return_value=[])
+    mock_put = mocker.patch("openqabot.incrementpublish.dashboard.put")
+    mocker.patch("openqabot.incrementpublish.dashboard.patch", return_value=_response())
+    job = _job(6, "failed", name=None, group=None, group_id=None)
+
+    assert IncrementPublisher([_status(jobs=[job])])() is True
+    mock_put.assert_not_called()
+
+
+def test_publication_uses_custom_obs_web_url(mocker: MockerFixture) -> None:
+    mocker.patch("openqabot.incrementpublish.dashboard.get_json", return_value=[])
+    mocker.patch("openqabot.incrementpublish.dashboard.put")
+    mock_patch = mocker.patch("openqabot.incrementpublish.dashboard.patch", return_value=_response())
+
+    assert IncrementPublisher([_status(obs_url="https://api.custom.obs")])() is True
+    assert mock_patch.call_args_list[0].kwargs["json"][0]["url"] == ("https://build.custom.obs/request/show/42")
 
 
 def test_request_sync_failure_stops_publication(mocker: MockerFixture) -> None:
@@ -353,6 +373,18 @@ def test_approver_publishes_enabled_request(caplog: pytest.LogCaptureFixture, mo
     assert mock_publish.call_args.kwargs["enabled"] is True
 
 
+def test_approver_publishes_all_open_requests(caplog: pytest.LogCaptureFixture, mocker: MockerFixture) -> None:
+    approver = _prepare_publishing_approver(caplog, mocker)
+    requests = [mocker.Mock(reqid=request_id) for request_id in (41, 42)]
+    mocker.patch("openqabot.incrementapprover.find_requests_on_obs", return_value=requests)
+    mock_publish = mocker.patch("openqabot.incrementpublish.IncrementPublisher")
+    mock_publish.return_value.return_value = True
+
+    assert approver() == 0
+    statuses = list(mock_publish.call_args.args[0])
+    assert sorted(status.request.reqid for status in statuses) == [41, 42]
+
+
 def test_approver_dry_run_logs_via_publisher(caplog: pytest.LogCaptureFixture, mocker: MockerFixture) -> None:
     approver = _prepare_publishing_approver(caplog, mocker, dry=True)
     mock_publish = mocker.patch("openqabot.incrementpublish.IncrementPublisher")
@@ -412,7 +444,7 @@ def test_approver_failed_request_lookup_skips_publication(
 ) -> None:
     approver = _prepare_publishing_approver(caplog, mocker)
     mocker.patch(
-        "openqabot.incrementapprover.find_request_on_obs", side_effect=requests.exceptions.ConnectionError("down")
+        "openqabot.incrementapprover.find_requests_on_obs", side_effect=requests.exceptions.ConnectionError("down")
     )
     mock_publish = mocker.patch("openqabot.incrementpublish.IncrementPublisher")
     mock_patch = mocker.patch("openqabot.incrementpublish.dashboard.patch")

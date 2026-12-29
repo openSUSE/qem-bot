@@ -60,6 +60,10 @@ def _job_key(job: dict[str, Any]) -> tuple[str, str, str]:
     return (_job_value(job, "version"), _job_value(job, "flavor"), _job_value(job, "arch"))
 
 
+def _is_publishable(job: dict[str, Any]) -> bool:
+    return bool(job.get("name") and job.get("group") and job.get("group_id"))
+
+
 def _dashboard_status(status: str) -> str:
     if status in PENDING_STATES:
         return "waiting"
@@ -82,13 +86,14 @@ class Publication:
     def from_status(cls, status: ApprovalStatus) -> Publication:
         """Build the publication payload source from an approval status."""
         request_id = int(cast("int", status.request.reqid))
+        obs_url = status.obs_url or config.settings.obs_url
         return cls(
             request_id=request_id,
             project=status.project,
             packages=sorted(status.packages),
             approved=status.approved,
             priority=status.priority,
-            url=f"{config.settings.obs_web_url}/request/show/{request_id}",
+            url=f"{obs_url.replace('api.', 'build.')}/request/show/{request_id}",
             jobs=list(status.collected_jobs),
         )
 
@@ -111,6 +116,10 @@ class Publication:
             "url": self.url,
         }
 
+    def publishable_jobs(self) -> list[dict[str, Any]]:
+        """Return the jobs that can be stored on the dashboard."""
+        return [job for job in self.jobs if _is_publishable(job)]
+
     def settings_payloads(self) -> list[dict[str, Any]]:
         """Return the dashboard incident settings payloads for all job variants."""
         return [
@@ -124,7 +133,7 @@ class Publication:
                 "withAggregate": False,
                 "settings": {},
             }
-            for version, flavor, arch in sorted({_job_key(job) for job in self.jobs})
+            for version, flavor, arch in sorted({_job_key(job) for job in self.publishable_jobs()})
         ]
 
 
@@ -173,7 +182,7 @@ class IncrementPublisher:
             )
             for settings in publication.settings_payloads():
                 log.info("Dry run: would publish increment settings: %s", pformat(settings))
-            for job in publication.jobs:
+            for job in publication.publishable_jobs():
                 log.info("Dry run: would publish increment job: %s", pformat(self._job_payload(job, None)))
 
     def _publish_settings_and_jobs(self) -> None:
@@ -188,7 +197,7 @@ class IncrementPublisher:
         jobs = [
             (publication, job)
             for publication in self.publications
-            for job in publication.jobs
+            for job in publication.publishable_jobs()
             if _job_key(job) in settings_by_request[publication.request_id]
         ]
         jobs.sort(key=lambda item: JOB_STATUS_PRIORITY[_dashboard_status(item[1]["status"])])
@@ -217,7 +226,7 @@ class IncrementPublisher:
             jobs = self._get_json(f"api/jobs/incident/{setting['id']}")
             if jobs is None:
                 continue
-            job_ids.update(int(job["job_id"]) for job in jobs)
+            job_ids.update(int(job["job_id"]) for job in jobs if not job.get("obsolete"))
         return job_ids
 
     def _ensure_settings(self, publication: Publication) -> dict[tuple[str, str, str], int]:
@@ -235,10 +244,10 @@ class IncrementPublisher:
     def _job_payload(job: dict[str, Any], settings_id: int | None) -> dict[str, Any]:
         return {
             "incident_settings": settings_id,
-            "name": str(job.get("name") or "Unknown"),
-            "job_group": str(job.get("group") or "Unknown"),
+            "name": str(job["name"]),
+            "job_group": str(job["group"]),
             "job_id": int(job["id"]),
-            "group_id": int(job.get("group_id") or 0),
+            "group_id": int(job["group_id"]),
             "status": _dashboard_status(job["status"]),
             "distri": _job_value(job, "distri"),
             "flavor": _job_value(job, "flavor"),

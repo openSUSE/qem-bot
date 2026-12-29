@@ -36,7 +36,7 @@ from .loader.buildinfo import load_build_info
 from .loader.incrementconfig import GroupKey, IncrementConfig
 from .priority import increment_priority
 from .repodiff import Package, RepoDiff
-from .requests import approve_obs_request, find_request_on_obs
+from .requests import approve_obs_request, find_requests_on_obs
 from .types.increment import ApprovalStatus, BuildIdentifier, BuildInfo
 from .types.pullrequest import OBSCommentable
 from .utils import merge_dicts, unique_dicts
@@ -514,15 +514,12 @@ class IncrementApprover:
 
     def process_request_for_config(
         self,
-        request: osc.core.Request | None,
+        request: osc.core.Request,
         config_inc: IncrementConfig,
         build_infos: set[BuildInfo],
         obs_url: str | None = None,
     ) -> int:
         """Process an OBS request for a specific configuration."""
-        if request is None:
-            return 0
-
         approval_status = self._get_approval_status(request, obs_url or config.settings.obs_url)
         approval_status.project = config_inc.build_project()
         if config_inc.publish_to_dashboard:
@@ -541,6 +538,38 @@ class IncrementApprover:
                 f"No builds found for config {config_inc} in {config_inc.build_project()}"
             )
         return error_count
+
+    def _process_config_group(self, configs: list[IncrementConfig]) -> tuple[int, bool]:
+        rep_config = configs[0]
+        publish_group = any(config_inc.publish_to_dashboard for config_inc in configs)
+        try:
+            build_infos = load_build_info(
+                rep_config,
+                rep_config.build_regex,
+                self.get_regex_match,
+            )
+        except requests.exceptions.RequestException:
+            log.exception(
+                "Skipping %d increment config(s) for %s: Could not read build listing",
+                len(configs),
+                rep_config.build_project(),
+            )
+            return len(configs), publish_group
+        resolved_obs_url = rep_config.obs_url or config.settings.obs_url
+        try:
+            found_requests = find_requests_on_obs(self.args, rep_config.build_project(), obs_url=resolved_obs_url)
+        except requests.exceptions.RequestException:
+            log.exception(
+                "Skipping %d increment config(s) for %s: Could not read OBS requests",
+                len(configs),
+                rep_config.build_project(),
+            )
+            return len(configs), publish_group
+        error_count = 0
+        for request in found_requests:
+            for config_inc in configs:
+                error_count += self.process_request_for_config(request, config_inc, build_infos, resolved_obs_url)
+        return error_count, False
 
     def __call__(self) -> int:
         """Run the increment approval process."""
@@ -565,37 +594,9 @@ class IncrementApprover:
             grouped_configs[config_inc.group_key].append(config_inc)
 
         for configs in grouped_configs.values():
-            rep_config = configs[0]
-            publish_group = any(config_inc.publish_to_dashboard for config_inc in configs)
-            try:
-                build_infos = load_build_info(
-                    rep_config,
-                    rep_config.build_regex,
-                    self.get_regex_match,
-                )
-            except requests.exceptions.RequestException:
-                log.exception(
-                    "Skipping %d increment config(s) for %s: Could not read build listing",
-                    len(configs),
-                    rep_config.build_project(),
-                )
-                error_count += len(configs)
-                publication_incomplete = publication_incomplete or publish_group
-                continue
-            resolved_obs_url = rep_config.obs_url or config.settings.obs_url
-            try:
-                request = find_request_on_obs(self.args, rep_config.build_project(), obs_url=resolved_obs_url)
-            except requests.exceptions.RequestException:
-                log.exception(
-                    "Skipping %d increment config(s) for %s: Could not read OBS requests",
-                    len(configs),
-                    rep_config.build_project(),
-                )
-                error_count += len(configs)
-                publication_incomplete = publication_incomplete or publish_group
-                continue
-            for config_inc in configs:
-                error_count += self.process_request_for_config(request, config_inc, build_infos, resolved_obs_url)
+            group_errors, group_incomplete = self._process_config_group(configs)
+            error_count += group_errors
+            publication_incomplete = publication_incomplete or group_incomplete
 
         for request in self.requests_to_approve.values():
             error_count += self.handle_approval(request)
