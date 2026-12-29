@@ -98,6 +98,10 @@ class ApprovalStatus:
     obs_url: str
     collected_jobs: list[dict[str, Any]] = field(default_factory=list)
     priority: int = 0
+    project: str = ""
+    packages: set[str] = field(default_factory=set)
+    approved: bool = False
+    publish: bool = False
 
     def add(
         self,

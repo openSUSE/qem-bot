@@ -99,6 +99,25 @@ def test_concat_project() -> None:
     assert config.build_project() == "BASE:SUFFIX"
 
 
+def test_config_parsing_publish_to_dashboard() -> None:
+    entry = {
+        "distri": "sle",
+        "project_base": "BASE",
+        "build_project_suffix": "BUILD",
+        "build_listing_sub_path": "path",
+        "build_regex": "regex",
+        "product_regex": "pregex",
+        "publish_to_dashboard": True,
+    }
+    assert IncrementConfig.from_config_entry(entry).publish_to_dashboard is True
+    assert (
+        IncrementConfig.from_config_entry({
+            k: v for k, v in entry.items() if k != "publish_to_dashboard"
+        }).publish_to_dashboard
+        is False
+    )
+
+
 def test_config_parsing_reference_repos() -> None:
     entry = {
         "distri": "sle",

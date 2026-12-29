@@ -10,9 +10,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from enum import Enum, auto
 from functools import lru_cache
-from itertools import chain, groupby
 from logging import getLogger
-from operator import itemgetter
 from pprint import pformat
 from typing import TYPE_CHECKING, Any, cast
 
@@ -21,11 +19,19 @@ import requests
 
 from openqabot import config
 from openqabot.config import OBSOLETE_PARAMS
-from openqabot.openqa import ENRICH_KEYS, OpenQAInterface
+from openqabot.openqa import OpenQAInterface
 from openqabot.pc_helper import apply_public_cloud_settings
 
 from .commenter import Commenter
 from .errors import AmbiguousApprovalStatusError, PostOpenQAError
+from .incrementjobs import (
+    FINAL_STATES,
+    OK_RESULTS,
+    collect_jobs,
+    evaluate_list_of_openqa_job_results,
+    generate_job_reasons,
+)
+from .incrementpublish import PUBLISH_FAILURE_EXIT_CODE, publish_requests
 from .loader.buildinfo import load_build_info
 from .loader.incrementconfig import GroupKey, IncrementConfig
 from .priority import increment_priority
@@ -48,8 +54,6 @@ class JobState(Enum):
 
 
 log = getLogger("bot.increment_approver")
-ok_results = {"passed", "softfailed"}
-final_states = {"done", "cancelled"}
 
 OpenQAResult = dict[str, dict[str, dict[str, Any]]]
 OpenQAResults = list[OpenQAResult]
@@ -159,7 +163,7 @@ class IncrementApprover:
     def check_openqa_jobs(results: OpenQAResults, build_info: BuildInfo, params: ScheduleParams) -> JobState:
         """Check if all openQA jobs are finished."""
         actual_states = {state for result in results for state in result}
-        pending_states = actual_states - final_states
+        pending_states = actual_states - FINAL_STATES
         if len(actual_states) == 0:
             build_info.log_no_jobs(params)
             return JobState.NO_JOBS
@@ -168,57 +172,11 @@ class IncrementApprover:
             return JobState.PENDING
         return JobState.FINISHED
 
-    def evaluate_openqa_job_results(
-        self,
-        results: OpenQAResult,
-        ok_jobs: set[int],
-        jobs: list[dict[str, Any]],
-        request: osc.core.Request,
-    ) -> None:
-        """Evaluate openQA job results, collecting ok job ids and job metadata."""
-        for result, info in chain.from_iterable(results.get(s, {}).items() for s in final_states):
-            ids = info["job_ids"]
-            common = {k: info.get(k) for k in ENRICH_KEYS}
-            jobs.extend({**common, "id": j, "status": result} for j in ids)
-            if result in ok_results:
-                ok_jobs.update(ids)
-            self.check_unique_jobid_request_pair(ids, request)
-
     def evaluate_list_of_openqa_job_results(
         self, list_of_results: OpenQAResults, request: osc.core.Request
     ) -> tuple[set[int], list[dict[str, Any]]]:
         """Evaluate a list of openQA job results."""
-        ok_jobs: set[int] = set()
-        jobs: list[dict[str, Any]] = []
-        for results in list_of_results:
-            self.evaluate_openqa_job_results(results, ok_jobs, jobs, request)
-        return (ok_jobs, jobs)
-
-    @staticmethod
-    def collect_jobs(list_of_results: OpenQAResults) -> list[dict[str, Any]]:
-        """Collect metadata of every job from all finished and pending states."""
-        collected: list[dict[str, Any]] = []
-        for results in list_of_results:
-            for state, state_jobs in results.items():
-                for result, info in state_jobs.items():
-                    status = result if state in final_states else state
-                    common = {k: info.get(k) for k in ENRICH_KEYS}
-                    collected.extend({**common, "id": j, "status": status} for j in info["job_ids"])
-        return collected
-
-    def _generate_job_reasons(self, jobs: list[dict[str, Any]]) -> list[str]:
-        """Generate disapproval reasons grouped by non-ok openQA result."""
-        openqa_url = self.client.url.geturl()
-        failed = sorted((j for j in jobs if j["status"] not in ok_results), key=itemgetter("status", "id"))
-        return [
-            f"The following openQA jobs ended up with result '{res}':\n"
-            + "\n".join(
-                f" - {openqa_url}/tests/{j['id']} ({j.get('name') or 'Unknown'}) "
-                f"in group '{j.get('group') or 'Unknown'}'"
-                for j in group
-            )
-            for res, group in groupby(failed, key=itemgetter("status"))
-        ]
+        return evaluate_list_of_openqa_job_results(list_of_results, request, self.check_unique_jobid_request_pair)
 
     def approve_on_obs(self, reqid: str, msg: str, obs_url: str) -> None:
         """Change the review state of a request on OBS to accepted."""
@@ -235,7 +193,7 @@ class IncrementApprover:
         reqid = approval_status.request.reqid
         id_msg = f"OBS request {config.settings.obs_web_url}/request/show/{reqid}"
 
-        all_reasons = reasons_to_disapprove + self._generate_job_reasons(approval_status.jobs)
+        all_reasons = reasons_to_disapprove + generate_job_reasons(approval_status.jobs, self.client.url.geturl())
 
         # Safeguard: only block if NO jobs were ever identified for this request.
         # If processed_jobs is set but ok_jobs is empty, it means all jobs were filtered
@@ -249,9 +207,11 @@ class IncrementApprover:
             self.commenter.osc_comment_on_request(str(reqid), msg, state, obs_url=approval_status.obs_url)
 
         if not all_reasons:
-            results_str = "/".join(sorted(ok_results))
+            results_str = "/".join(sorted(OK_RESULTS))
             message = f"All {len(approval_status.ok_jobs)} openQA jobs have {results_str}"
             self.approve_on_obs(str(reqid), message, approval_status.obs_url)
+            if not self.args.dry:
+                approval_status.approved = True
             log.info("Approving %s: %s", id_msg, message)
         else:
             reasons_str = "\n\t".join(all_reasons)
@@ -521,7 +481,7 @@ class IncrementApprover:
         )
         unfiltered_results = self.request_openqa_job_results(params, info_str)
         filtered_results = self._filter_results(unfiltered_results)
-        approval_status.collected_jobs.extend(self.collect_jobs(filtered_results))
+        approval_status.collected_jobs.extend(collect_jobs(filtered_results))
 
         if self.args.reschedule:
             approval_status.reasons_to_disapprove.append(f"Re-scheduling jobs for {info_str}")
@@ -564,12 +524,16 @@ class IncrementApprover:
             return 0
 
         approval_status = self._get_approval_status(request, obs_url or config.settings.obs_url)
+        approval_status.project = config_inc.build_project()
+        if config_inc.publish_to_dashboard:
+            approval_status.publish = True
         error_count = 0
         found_relevant_build = False
         for build_info in build_infos:
             if not config_inc.accepts_build_info(build_info):
                 continue
             found_relevant_build = True
+            approval_status.packages.add(f"{build_info.product}-{build_info.version}")
             error_count += self.process_build_info(config_inc, build_info, request, approval_status)
 
         if not found_relevant_build:
@@ -581,6 +545,7 @@ class IncrementApprover:
     def __call__(self) -> int:
         """Run the increment approval process."""
         error_count = 0
+        publication_incomplete = False
         # --request-id is an explicit, ad-hoc operator override: the caller is expected to
         # know which OBS instance hosts that request, so per-config obs_url is not applied here.
         single_request = (
@@ -601,6 +566,7 @@ class IncrementApprover:
 
         for configs in grouped_configs.values():
             rep_config = configs[0]
+            publish_group = any(config_inc.publish_to_dashboard for config_inc in configs)
             try:
                 build_infos = load_build_info(
                     rep_config,
@@ -614,12 +580,33 @@ class IncrementApprover:
                     rep_config.build_project(),
                 )
                 error_count += len(configs)
+                publication_incomplete = publication_incomplete or publish_group
                 continue
             resolved_obs_url = rep_config.obs_url or config.settings.obs_url
-            request = find_request_on_obs(self.args, rep_config.build_project(), obs_url=resolved_obs_url)
+            try:
+                request = find_request_on_obs(self.args, rep_config.build_project(), obs_url=resolved_obs_url)
+            except requests.exceptions.RequestException:
+                log.exception(
+                    "Skipping %d increment config(s) for %s: Could not read OBS requests",
+                    len(configs),
+                    rep_config.build_project(),
+                )
+                error_count += len(configs)
+                publication_incomplete = publication_incomplete or publish_group
+                continue
             for config_inc in configs:
                 error_count += self.process_request_for_config(request, config_inc, build_infos, resolved_obs_url)
 
         for request in self.requests_to_approve.values():
             error_count += self.handle_approval(request)
-        return error_count
+
+        publication_failed = publish_requests(
+            self.requests_to_approve.values(),
+            dry=self.args.dry,
+            enabled=any(config_inc.publish_to_dashboard for config_inc in self.config),
+            incomplete=publication_incomplete,
+            request_id=self.args.request_id,
+        )
+        if error_count:
+            return error_count
+        return PUBLISH_FAILURE_EXIT_CODE if publication_failed else 0
