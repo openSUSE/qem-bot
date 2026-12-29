@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -84,7 +85,8 @@ class BuildInfo(NamedTuple):
         )
 
 
-class ApprovalStatus(NamedTuple):
+@dataclass
+class ApprovalStatus:
     """Status of an approval request."""
 
     request: osc.core.Request
@@ -94,6 +96,7 @@ class ApprovalStatus(NamedTuple):
     builds: set[BuildIdentifier]
     jobs: list[dict[str, Any]]
     obs_url: str
+    collected_jobs: list[dict[str, Any]] = field(default_factory=list)
 
     def add(
         self,

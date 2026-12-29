@@ -194,6 +194,18 @@ class IncrementApprover:
             self.evaluate_openqa_job_results(results, ok_jobs, jobs, request)
         return (ok_jobs, jobs)
 
+    @staticmethod
+    def collect_jobs(list_of_results: OpenQAResults) -> list[dict[str, Any]]:
+        """Collect metadata of every job from all finished and pending states."""
+        collected: list[dict[str, Any]] = []
+        for results in list_of_results:
+            for state, state_jobs in results.items():
+                for result, info in state_jobs.items():
+                    status = result if state in final_states else state
+                    common = {k: info.get(k) for k in ENRICH_KEYS}
+                    collected.extend({**common, "id": j, "status": status} for j in info["job_ids"])
+        return collected
+
     def _generate_job_reasons(self, jobs: list[dict[str, Any]]) -> list[str]:
         """Generate disapproval reasons grouped by non-ok openQA result."""
         openqa_url = self.client.url.geturl()
@@ -499,6 +511,7 @@ class IncrementApprover:
         )
         unfiltered_results = self.request_openqa_job_results(params, info_str)
         filtered_results = self._filter_results(unfiltered_results)
+        approval_status.collected_jobs.extend(self.collect_jobs(filtered_results))
 
         if self.args.reschedule:
             approval_status.reasons_to_disapprove.append(f"Re-scheduling jobs for {info_str}")
