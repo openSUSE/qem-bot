@@ -15,7 +15,7 @@ from urllib.parse import urljoin, urlparse
 import pytest
 import requests
 import responses
-from lxml import etree  # ruff: ignore[typing-only-third-party-import]  # ty: ignore[unresolved-import]
+from lxml import etree  # ruff: ignore[typing-only-third-party-import]  # ty: ignore[missing-module-member]
 from responses import GET, matchers
 
 from openqabot.config import settings

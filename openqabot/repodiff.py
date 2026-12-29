@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pyzstd
 import requests
-from lxml import etree  # ty: ignore[unresolved-import]
+from lxml import etree  # ty: ignore[missing-module-member]
 
 from openqabot.errors import NoResultsError
 

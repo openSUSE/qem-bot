@@ -8,7 +8,7 @@ from io import BytesIO
 from typing import Any, cast
 
 import pytest
-from lxml import etree  # ty: ignore[unresolved-import]
+from lxml import etree  # ty: ignore[missing-module-member]
 from pytest_mock import MockerFixture
 
 from openqabot.loader import obs

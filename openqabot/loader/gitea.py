@@ -15,7 +15,7 @@ from logging import getLogger
 from typing import TYPE_CHECKING, Any, cast
 
 import requests
-from lxml import etree  # ty: ignore[unresolved-import]
+from lxml import etree  # ty: ignore[missing-module-member]
 
 from openqabot import config
 from openqabot.errors import FetchPullRequestsError

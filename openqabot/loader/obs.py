@@ -32,7 +32,7 @@ from openqabot.types.channels.slfo import get_product_name, get_product_name_and
 from openqabot.types.submission_key import SubmissionKey
 
 if TYPE_CHECKING:
-    from lxml import etree  # ty: ignore[unresolved-import]
+    from lxml import etree  # ty: ignore[missing-module-member]
 
 log = getLogger("bot.loader.obs")
 

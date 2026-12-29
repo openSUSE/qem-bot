@@ -8,7 +8,7 @@ from argparse import Namespace
 from collections import defaultdict
 
 import pytest
-from lxml import etree  # ty: ignore[unresolved-import]
+from lxml import etree  # ty: ignore[missing-module-member]
 from pytest_mock import MockerFixture
 
 from openqabot.config import settings
