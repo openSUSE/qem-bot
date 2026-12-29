@@ -321,6 +321,9 @@ second time budget. A failed publication after successful approvals exits with
 code `75` so CI can surface it as a warning; any approval error keeps its
 existing exit code.
 
+False positives are waived with openQA's `force_result`; `@review:acceptable_for`
+remarks have no effect on increment incidents.
+
 ## Global Configuration (Environment Variables)
 
 In addition to the YAML configuration files, `qem-bot` can be configured via
