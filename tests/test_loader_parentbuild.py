@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 import pytest
 import urllib3.connectionpool
 import urllib3.exceptions
-from lxml import etree  # ty: ignore[unresolved-import]
+from lxml import etree  # ty: ignore[missing-module-member]
 from pytest_mock import MockerFixture
 
 from openqabot.config import settings

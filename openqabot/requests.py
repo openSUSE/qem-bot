@@ -80,7 +80,7 @@ def find_request_on_obs(args: Namespace, build_project: str, obs_url: str | None
     )
 
 
-find_request_on_obs.cache_clear = _find_request_on_obs_cached.cache_clear  # ty: ignore[unresolved-attribute]
+find_request_on_obs.cache_clear = _find_request_on_obs_cached.cache_clear  # ty: ignore[missing-attribute]
 
 
 def approve_obs_request(obs_url: str, reqid: int | str, msg: str) -> None:
