@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from functools import lru_cache
 from http import HTTPStatus
@@ -56,28 +57,50 @@ class OpenQAInterface:
         """
         return self.url.netloc == config.settings.main_openqa_domain
 
-    def post_iso(self, settings: dict[str, Any]) -> None:
+    @staticmethod
+    def _reused_response_from_error(text: object) -> dict[str, Any] | None:
+        try:
+            body = json.loads(str(text))
+        except ValueError:
+            return None
+        return body if isinstance(body, dict) and body.get("reused") is True else None
+
+    def post_iso(self, settings: dict[str, Any], *, return_or_schedule: bool = False) -> dict[str, Any] | None:
         """Post a job to openQA with the given settings."""
+        use_return_or_schedule = return_or_schedule and config_module.settings.return_or_schedule
+        request_data = {**settings, "_RETURN_OR_SCHEDULE": "1"} if use_return_or_schedule else settings
         log.info(
             "openqa-cli api --host %s -X post isos %s",
             self.url.geturl(),
-            " ".join(f"{k}={v}" for k, v in settings.items()),
+            " ".join(f"{k}={v}" for k, v in request_data.items()),
         )
         if self.dry:
             log.info("OpenQA post_job skipped due dry run mode")
-            return
+            return None
         try:
-            self.openqa.openqa_request("POST", "isos", data=settings, retries=self.retries)
+            return self.openqa.openqa_request("POST", "isos", data=request_data, retries=self.retries)
         except RequestError as e:
             (_, _, status_code, text, *_) = e.args
             if status_code == HTTPStatus.NOT_FOUND and "no templates found" in str(text):
                 log.info("Skipping job POST, no openQA templates for product (test-owner scope): %s", text)
-                return
+                return None
+            if (
+                use_return_or_schedule
+                and status_code == HTTPStatus.BAD_REQUEST
+                and (reused := self._reused_response_from_error(text))
+            ):
+                log.info(
+                    "openQA reused scheduled product %s (status %s, error %s)",
+                    reused.get("scheduled_product_id"),
+                    reused.get("status"),
+                    reused.get("error"),
+                )
+                return reused
             log.exception("openQA API error: %s", text)
-            log.exception("Job POST failed for settings: %s", pformat(settings))
+            log.exception("Job POST failed for settings: %s", pformat(request_data))
             raise PostOpenQAError from e
         except Exception as e:
-            log.exception("Job POST failed for settings: %s", pformat(settings))
+            log.exception("Job POST failed for settings: %s", pformat(request_data))
             raise PostOpenQAError from e
 
     @staticmethod

@@ -419,6 +419,7 @@ def test_cli_options_override_config_yml(mocker: MockerFixture, tmp_path: Path) 
             str(tmp_path),
             "--insecure",
             "--dry",
+            "--return-or-schedule",
             "-i",
             "https://override.openqa",
             "full-run",
@@ -427,6 +428,7 @@ def test_cli_options_override_config_yml(mocker: MockerFixture, tmp_path: Path) 
     assert result.exit_code == 0
     assert settings.insecure is True
     assert settings.dry is True
+    assert settings.return_or_schedule is True
     assert settings.openqa_instance == "https://override.openqa"
 
 

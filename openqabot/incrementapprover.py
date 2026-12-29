@@ -415,7 +415,7 @@ class IncrementApprover:
         base_params.update(config_inc.settings)
         return unique_dicts([merge_dicts(base_params, p) for p in extra_params])
 
-    def schedule_openqa_jobs(self, build_info: BuildInfo, params: ScheduleParams) -> int:
+    def schedule_openqa_jobs(self, build_info: BuildInfo, params: ScheduleParams, *, allow_reuse: bool = True) -> int:
         """Schedule jobs on openQA."""
         error_count = 0
         for p in params:
@@ -424,7 +424,7 @@ class IncrementApprover:
                 "Scheduling jobs for %s%s", build_info.string_with_params(settings), f": {p}" if self.args.dry else ""
             )
             try:
-                self.client.post_iso(settings)
+                self.client.post_iso(settings, return_or_schedule=allow_reuse)
             except PostOpenQAError:
                 error_count += 1
         return error_count
@@ -502,7 +502,7 @@ class IncrementApprover:
 
         if self.args.reschedule:
             approval_status.reasons_to_disapprove.append(f"Re-scheduling jobs for {info_str}")
-            return self.schedule_openqa_jobs(build_info, params)
+            return self.schedule_openqa_jobs(build_info, params, allow_reuse=False)
 
         openqa_jobs_ready = self.check_openqa_jobs(filtered_results, build_info, params)
         if openqa_jobs_ready is JobState.FINISHED:

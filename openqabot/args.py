@@ -261,6 +261,14 @@ def main(  # ruff: ignore[too-many-arguments]
         ),
     ] = Path("/etc/openqabot"),
     dry: Annotated[bool, typer.Option("--dry", envvar="QEM_BOT_DRY", help="Dry run, do not post any data")] = False,
+    return_or_schedule: Annotated[
+        bool,
+        typer.Option(
+            "--return-or-schedule",
+            envvar="QEM_BOT_RETURN_OR_SCHEDULE",
+            help="Ask openQA to reuse an existing scheduled product with equivalent settings",
+        ),
+    ] = False,
     fake_data: Annotated[
         bool,
         typer.Option(
@@ -355,6 +363,7 @@ def main(  # ruff: ignore[too-many-arguments]
         settings,
         {
             "dry": dry,
+            "return_or_schedule": return_or_schedule,
             "insecure": insecure,
             "openqa_instance": openqa_instance,
             "token": token,
@@ -378,6 +387,7 @@ def main(  # ruff: ignore[too-many-arguments]
     ctx.obj = SimpleNamespace(
         configs=configs,
         dry=settings.dry,
+        return_or_schedule=settings.return_or_schedule,
         fake_data=fake_data,
         dump_data=dump_data,
         debug=debug,

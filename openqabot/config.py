@@ -75,6 +75,7 @@ class Settings(BaseSettings):
     # Global options
     configs: Path = Field(default=Path("/etc/openqabot"), alias="QEM_BOT_CONFIGS")
     dry: bool = Field(default=False, alias="QEM_BOT_DRY")
+    return_or_schedule: bool = Field(default=False, alias="QEM_BOT_RETURN_OR_SCHEDULE")
     fake_data: bool = Field(default=False, alias="QEM_BOT_FAKE_DATA")
     dump_data: bool = Field(default=False, alias="QEM_BOT_DUMP_DATA")
     debug: bool = Field(default=False, alias="QEM_BOT_DEBUG")

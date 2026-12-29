@@ -38,6 +38,18 @@ def test_schedule_jobs_dry(caplog: pytest.LogCaptureFixture, mocker: MockerFixtu
     mock_post.assert_not_called()
 
 
+def test_schedule_jobs_passes_reuse_flag(caplog: pytest.LogCaptureFixture, mocker: MockerFixture) -> None:
+    approver = prepare_approver(caplog)
+    build_info = BuildInfo("sle", "SLES", "16.0", "flavor", "arch", "1.1")
+    params = [{"BUILD": "1.1"}]
+    mock_post = mocker.patch.object(approver.client, "post_iso")
+    assert approver.schedule_openqa_jobs(build_info, params) == 0
+    mock_post.assert_called_once_with({"BUILD": "1.1"}, return_or_schedule=True)
+    mock_post.reset_mock()
+    assert approver.schedule_openqa_jobs(build_info, params, allow_reuse=False) == 0
+    mock_post.assert_called_once_with({"BUILD": "1.1"}, return_or_schedule=False)
+
+
 def test_schedule_jobs_fail(caplog: pytest.LogCaptureFixture, mocker: MockerFixture) -> None:
     approver = prepare_approver(caplog)
     build_info = BuildInfo("sle", "SLES", "16.0", "flavor", "arch", "1.1")
