@@ -55,7 +55,7 @@ def _run_attempt(attempt: int, log: Logger) -> bool:
     except KeyboardInterrupt:
         log.info("Interrupted by user")
         sys.exit(1)
-    except Exception as ex:  # noqa: BLE001
+    except Exception as ex:  # ruff: ignore[catch-exception-or-base-exception]
         _handle_exception(ex, log)
     else:
         return True

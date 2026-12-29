@@ -27,7 +27,7 @@ def get_default_obs_url() -> str:
         osc.conf.get_config()
         if apiurl := osc.conf.config.get("apiurl"):
             return apiurl
-    except Exception:  # ruff: ignore[blind-except, try-except-pass]
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception, try-except-pass]
         pass
     return "https://api.suse.de"
 

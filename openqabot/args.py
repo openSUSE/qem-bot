@@ -245,7 +245,7 @@ def _run_gitea_sync(args: SimpleNamespace, options: GiteaSyncOptions) -> int:
 
 
 @app.callback()
-def main(  # ruff: ignore[too-many-arguments]
+def main(  # ruff: ignore[too-many-parameters]
     ctx: typer.Context,
     *,
     configs: Annotated[
@@ -459,7 +459,7 @@ def updates_run(
         typer.Option("-i", "--ignore-onetime", help="Ignore onetime and schedule those test runs"),
     ] = False,
 ) -> None:
-    """Aggregates only schedule for Maintenance Submissions in openQA."""  # ruff: ignore[non-imperative-mood]
+    """Aggregates only schedule for Maintenance Submissions in openQA."""  # ruff: ignore[non-imperative-docstring-summary]
     args = ctx.obj
     _require_token(args)
     args.ignore_onetime = ignore_onetime
@@ -510,7 +510,7 @@ def sync(
 
 
 @advanced_app.command("gitea-sync")
-def gitea_sync(  # ruff: ignore[too-many-arguments]
+def gitea_sync(  # ruff: ignore[too-many-parameters]
     ctx: typer.Context,
     *,
     gitea_project: gitea_project_arg = DEFAULT_GITEA_PROJECT,
@@ -542,7 +542,7 @@ def gitea_sync(  # ruff: ignore[too-many-arguments]
 
 
 @app.command("gitea-trigger")
-def gitea_trigger(  # ruff: ignore[too-many-arguments]
+def gitea_trigger(  # ruff: ignore[too-many-parameters]
     ctx: typer.Context,
     *,
     pr_label: Annotated[
@@ -585,7 +585,7 @@ def gitea_trigger(  # ruff: ignore[too-many-arguments]
 
 
 @app.command("sub-approve")
-def sub_approve(  # ruff: ignore[too-many-arguments]
+def sub_approve(  # ruff: ignore[too-many-parameters]
     ctx: typer.Context,
     *,
     all_submissions: Annotated[
@@ -677,7 +677,7 @@ def aggr_sync_results(ctx: typer.Context) -> None:
 
 
 @app.command("increment-approve")
-def increment_approve(  # ruff: ignore[too-many-arguments]
+def increment_approve(  # ruff: ignore[too-many-parameters]
     ctx: typer.Context,
     *,
     project_base: Annotated[
@@ -820,7 +820,7 @@ def repo_diff(
         str, typer.Option("--repo-b", help="The second repository")
     ] = "SUSE:SLFO:Products:SLES:16.0:PUBLISH/product",
 ) -> None:
-    """Computes the diff between two repositories."""  # ruff: ignore[non-imperative-mood]
+    """Computes the diff between two repositories."""  # ruff: ignore[non-imperative-docstring-summary]
     args = ctx.obj
     args.repo_a = repo_a
     args.repo_b = repo_b

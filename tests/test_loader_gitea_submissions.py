@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Test loader Gitea submissions."""
 
-# ruff: file-ignore[unused-function-argument]
+# ruff: file-ignore[unused-function-parameter]
 import logging
 from typing import Any
 
@@ -193,9 +193,9 @@ def test_add_reviews_coverage(mocker: MockerFixture) -> None:
 def test_add_reviews_stale_reapproval(
     mocker: MockerFixture,
     state: str,
-    stale: bool,  # noqa: FBT001
-    exp_approved: bool,  # noqa: FBT001
-    exp_in_review_qam: bool,  # noqa: FBT001
+    stale: bool,  # ruff: ignore[boolean-annotated-positional-parameter]
+    exp_approved: bool,  # ruff: ignore[boolean-annotated-positional-parameter]
+    exp_in_review_qam: bool,  # ruff: ignore[boolean-annotated-positional-parameter]
 ) -> None:
     """A stale QAM approval (poo#202953) must trigger re-review, not stay approved."""
     mocker.patch("openqabot.loader.gitea.is_review_requested_by", return_value=True)

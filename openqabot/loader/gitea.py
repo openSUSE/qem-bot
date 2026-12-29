@@ -206,7 +206,7 @@ def _is_bot_approval_comment(comment: dict[str, Any], bot_user: str, commit_id: 
     return is_author and review_cmd in body and commit_str in body
 
 
-def review_pr(  # ruff: ignore[too-many-arguments]
+def review_pr(  # ruff: ignore[too-many-parameters]
     token: dict[str, str],
     repo_name: str,
     pr_number: int,
