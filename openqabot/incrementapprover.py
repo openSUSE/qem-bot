@@ -10,9 +10,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from enum import Enum, auto
 from functools import lru_cache
-from itertools import chain, groupby
 from logging import getLogger
-from operator import itemgetter
 from pprint import pformat
 from typing import TYPE_CHECKING, Any, cast
 
@@ -21,16 +19,24 @@ import requests
 
 from openqabot import config
 from openqabot.config import OBSOLETE_PARAMS
-from openqabot.openqa import ENRICH_KEYS, OpenQAInterface
+from openqabot.openqa import OpenQAInterface
 from openqabot.pc_helper import apply_public_cloud_settings
 
 from .commenter import Commenter
 from .errors import AmbiguousApprovalStatusError, PostOpenQAError
+from .incrementjobs import (
+    FINAL_STATES,
+    OK_RESULTS,
+    collect_jobs,
+    evaluate_list_of_openqa_job_results,
+    generate_job_reasons,
+)
+from .incrementpublish import PUBLISH_FAILURE_EXIT_CODE, publish_requests
 from .loader.buildinfo import load_build_info
 from .loader.incrementconfig import GroupKey, IncrementConfig
 from .priority import increment_priority
 from .repodiff import Package, RepoDiff
-from .requests import approve_obs_request, find_request_on_obs
+from .requests import approve_obs_request, find_requests_on_obs
 from .types.increment import ApprovalStatus, BuildIdentifier, BuildInfo
 from .types.pullrequest import OBSCommentable
 from .utils import merge_dicts, unique_dicts
@@ -48,8 +54,6 @@ class JobState(Enum):
 
 
 log = getLogger("bot.increment_approver")
-ok_results = {"passed", "softfailed"}
-final_states = {"done", "cancelled"}
 
 OpenQAResult = dict[str, dict[str, dict[str, Any]]]
 OpenQAResults = list[OpenQAResult]
@@ -159,7 +163,7 @@ class IncrementApprover:
     def check_openqa_jobs(results: OpenQAResults, build_info: BuildInfo, params: ScheduleParams) -> JobState:
         """Check if all openQA jobs are finished."""
         actual_states = {state for result in results for state in result}
-        pending_states = actual_states - final_states
+        pending_states = actual_states - FINAL_STATES
         if len(actual_states) == 0:
             build_info.log_no_jobs(params)
             return JobState.NO_JOBS
@@ -168,45 +172,11 @@ class IncrementApprover:
             return JobState.PENDING
         return JobState.FINISHED
 
-    def evaluate_openqa_job_results(
-        self,
-        results: OpenQAResult,
-        ok_jobs: set[int],
-        jobs: list[dict[str, Any]],
-        request: osc.core.Request,
-    ) -> None:
-        """Evaluate openQA job results, collecting ok job ids and job metadata."""
-        for result, info in chain.from_iterable(results.get(s, {}).items() for s in final_states):
-            ids = info["job_ids"]
-            common = {k: info.get(k) for k in ENRICH_KEYS}
-            jobs.extend({**common, "id": j, "status": result} for j in ids)
-            if result in ok_results:
-                ok_jobs.update(ids)
-            self.check_unique_jobid_request_pair(ids, request)
-
     def evaluate_list_of_openqa_job_results(
         self, list_of_results: OpenQAResults, request: osc.core.Request
     ) -> tuple[set[int], list[dict[str, Any]]]:
         """Evaluate a list of openQA job results."""
-        ok_jobs: set[int] = set()
-        jobs: list[dict[str, Any]] = []
-        for results in list_of_results:
-            self.evaluate_openqa_job_results(results, ok_jobs, jobs, request)
-        return (ok_jobs, jobs)
-
-    def _generate_job_reasons(self, jobs: list[dict[str, Any]]) -> list[str]:
-        """Generate disapproval reasons grouped by non-ok openQA result."""
-        openqa_url = self.client.url.geturl()
-        failed = sorted((j for j in jobs if j["status"] not in ok_results), key=itemgetter("status", "id"))
-        return [
-            f"The following openQA jobs ended up with result '{res}':\n"
-            + "\n".join(
-                f" - {openqa_url}/tests/{j['id']} ({j.get('name') or 'Unknown'}) "
-                f"in group '{j.get('group') or 'Unknown'}'"
-                for j in group
-            )
-            for res, group in groupby(failed, key=itemgetter("status"))
-        ]
+        return evaluate_list_of_openqa_job_results(list_of_results, request, self.check_unique_jobid_request_pair)
 
     def approve_on_obs(self, reqid: str, msg: str, obs_url: str) -> None:
         """Change the review state of a request on OBS to accepted."""
@@ -223,7 +193,7 @@ class IncrementApprover:
         reqid = approval_status.request.reqid
         id_msg = f"OBS request {config.settings.obs_web_url}/request/show/{reqid}"
 
-        all_reasons = reasons_to_disapprove + self._generate_job_reasons(approval_status.jobs)
+        all_reasons = reasons_to_disapprove + generate_job_reasons(approval_status.jobs, self.client.url.geturl())
 
         # Safeguard: only block if NO jobs were ever identified for this request.
         # If processed_jobs is set but ok_jobs is empty, it means all jobs were filtered
@@ -237,9 +207,11 @@ class IncrementApprover:
             self.commenter.osc_comment_on_request(str(reqid), msg, state, obs_url=approval_status.obs_url)
 
         if not all_reasons:
-            results_str = "/".join(sorted(ok_results))
+            results_str = "/".join(sorted(OK_RESULTS))
             message = f"All {len(approval_status.ok_jobs)} openQA jobs have {results_str}"
             self.approve_on_obs(str(reqid), message, approval_status.obs_url)
+            if not self.args.dry:
+                approval_status.approved = True
             log.info("Approving %s: %s", id_msg, message)
         else:
             reasons_str = "\n\t".join(all_reasons)
@@ -369,6 +341,13 @@ class IncrementApprover:
         self, config_inc: IncrementConfig, build_info: BuildInfo, request_id: int
     ) -> ScheduleParams:
         """Prepare scheduling parameters for a build."""
+        params, _priority = self._make_scheduling_parameters(config_inc, build_info, request_id)
+        return params
+
+    def _make_scheduling_parameters(
+        self, config_inc: IncrementConfig, build_info: BuildInfo, request_id: int
+    ) -> tuple[ScheduleParams, int]:
+        """Prepare scheduling parameters and the included update priority for a build."""
         base_params = {
             "DISTRI": build_info.distri,
             "VERSION": build_info.version,
@@ -387,6 +366,7 @@ class IncrementApprover:
         extra_params = []
         relevant_diff = set()
         has_reference_diff = False
+        included_priority = 0
         for channel, refpath in config_inc.reference_repos.items():
             channel_url = repo_template.format(channel=channel, version=build_info.version, arch=build_info.arch)
             increment_repos.append(param_url + channel_url)
@@ -411,9 +391,10 @@ class IncrementApprover:
                 channel=build_info.product, version=build_info.version, arch=build_info.arch
             )
         if has_reference_diff:
-            base_params["_PRIORITY"] = increment_priority(build_info, relevant_diff)
+            included_priority, openqa_priority = increment_priority(build_info, relevant_diff)
+            base_params["_PRIORITY"] = openqa_priority
         base_params.update(config_inc.settings)
-        return unique_dicts([merge_dicts(base_params, p) for p in extra_params])
+        return unique_dicts([merge_dicts(base_params, p) for p in extra_params]), included_priority
 
     def schedule_openqa_jobs(self, build_info: BuildInfo, params: ScheduleParams) -> int:
         """Schedule jobs on openQA."""
@@ -472,11 +453,12 @@ class IncrementApprover:
         approval_status: ApprovalStatus,
     ) -> int:
         """Process a single build and update its approval status."""
-        params = self.make_scheduling_parameters(config_inc, build_info, cast("int", request.reqid))
+        params, included_priority = self._make_scheduling_parameters(config_inc, build_info, cast("int", request.reqid))
 
         if not params:
             log.info("Skipping %s for %s, filtered out via 'packages' or 'archs' setting", config_inc, build_info)
             return 0
+        approval_status.priority = max(approval_status.priority, included_priority)
 
         def _k(p: dict[str, str]) -> tuple[str, str, str, str, str, str]:
             return p["DISTRI"], p["VERSION"], p["FLAVOR"], p["ARCH"], p["BUILD"], p.get("PRODUCT", "")
@@ -499,6 +481,7 @@ class IncrementApprover:
         )
         unfiltered_results = self.request_openqa_job_results(params, info_str)
         filtered_results = self._filter_results(unfiltered_results)
+        approval_status.collected_jobs.extend(collect_jobs(filtered_results))
 
         if self.args.reschedule:
             approval_status.reasons_to_disapprove.append(f"Re-scheduling jobs for {info_str}")
@@ -531,22 +514,23 @@ class IncrementApprover:
 
     def process_request_for_config(
         self,
-        request: osc.core.Request | None,
+        request: osc.core.Request,
         config_inc: IncrementConfig,
         build_infos: set[BuildInfo],
         obs_url: str | None = None,
     ) -> int:
         """Process an OBS request for a specific configuration."""
-        if request is None:
-            return 0
-
         approval_status = self._get_approval_status(request, obs_url or config.settings.obs_url)
+        approval_status.project = config_inc.build_project()
+        if config_inc.publish_to_dashboard:
+            approval_status.publish = True
         error_count = 0
         found_relevant_build = False
         for build_info in build_infos:
             if not config_inc.accepts_build_info(build_info):
                 continue
             found_relevant_build = True
+            approval_status.packages.add(f"{build_info.product}-{build_info.version}")
             error_count += self.process_build_info(config_inc, build_info, request, approval_status)
 
         if not found_relevant_build:
@@ -555,9 +539,42 @@ class IncrementApprover:
             )
         return error_count
 
+    def _process_config_group(self, configs: list[IncrementConfig]) -> tuple[int, bool]:
+        rep_config = configs[0]
+        publish_group = any(config_inc.publish_to_dashboard for config_inc in configs)
+        try:
+            build_infos = load_build_info(
+                rep_config,
+                rep_config.build_regex,
+                self.get_regex_match,
+            )
+        except requests.exceptions.RequestException:
+            log.exception(
+                "Skipping %d increment config(s) for %s: Could not read build listing",
+                len(configs),
+                rep_config.build_project(),
+            )
+            return len(configs), publish_group
+        resolved_obs_url = rep_config.obs_url or config.settings.obs_url
+        try:
+            found_requests = find_requests_on_obs(self.args, rep_config.build_project(), obs_url=resolved_obs_url)
+        except requests.exceptions.RequestException:
+            log.exception(
+                "Skipping %d increment config(s) for %s: Could not read OBS requests",
+                len(configs),
+                rep_config.build_project(),
+            )
+            return len(configs), publish_group
+        error_count = 0
+        for request in found_requests:
+            for config_inc in configs:
+                error_count += self.process_request_for_config(request, config_inc, build_infos, resolved_obs_url)
+        return error_count, False
+
     def __call__(self) -> int:
         """Run the increment approval process."""
         error_count = 0
+        publication_incomplete = False
         # --request-id is an explicit, ad-hoc operator override: the caller is expected to
         # know which OBS instance hosts that request, so per-config obs_url is not applied here.
         single_request = (
@@ -577,26 +594,20 @@ class IncrementApprover:
             grouped_configs[config_inc.group_key].append(config_inc)
 
         for configs in grouped_configs.values():
-            rep_config = configs[0]
-            try:
-                build_infos = load_build_info(
-                    rep_config,
-                    rep_config.build_regex,
-                    self.get_regex_match,
-                )
-            except requests.exceptions.RequestException:
-                log.exception(
-                    "Skipping %d increment config(s) for %s: Could not read build listing",
-                    len(configs),
-                    rep_config.build_project(),
-                )
-                error_count += len(configs)
-                continue
-            resolved_obs_url = rep_config.obs_url or config.settings.obs_url
-            request = find_request_on_obs(self.args, rep_config.build_project(), obs_url=resolved_obs_url)
-            for config_inc in configs:
-                error_count += self.process_request_for_config(request, config_inc, build_infos, resolved_obs_url)
+            group_errors, group_incomplete = self._process_config_group(configs)
+            error_count += group_errors
+            publication_incomplete = publication_incomplete or group_incomplete
 
         for request in self.requests_to_approve.values():
             error_count += self.handle_approval(request)
-        return error_count
+
+        publication_failed = publish_requests(
+            self.requests_to_approve.values(),
+            dry=self.args.dry,
+            enabled=any(config_inc.publish_to_dashboard for config_inc in self.config),
+            incomplete=publication_incomplete,
+            request_id=self.args.request_id,
+        )
+        if error_count:
+            return error_count
+        return PUBLISH_FAILURE_EXIT_CODE if publication_failed else 0

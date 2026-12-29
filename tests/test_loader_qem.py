@@ -84,6 +84,23 @@ def test_get_submissions_simple(mock_get_json: MagicMock) -> None:
     )
 
 
+def test_get_submissions_skips_increment(mock_get_json: MagicMock) -> None:
+    mock_get_json.return_value = [
+        {**_FULL_INCIDENT, "type": "smelt"},
+        {**_FULL_INCIDENT, "number": 2, "rr_number": 211815, "type": "increment"},
+    ]
+
+    res = get_submissions()
+
+    assert [submission.id for submission in res] == [1]
+
+
+def test_get_submissions_single_skips_increment(mocker: MockerFixture) -> None:
+    mocker.patch("openqabot.loader.qem._get_submission", return_value={**_FULL_INCIDENT, "type": "increment"})
+
+    assert get_submissions("increment:PRJ1:1") == []
+
+
 def test_get_submissions_on_submission_returns_single_submission(mocker: MockerFixture) -> None:
     get_sub_mock = mocker.patch("openqabot.loader.qem._get_submission")
     get_submissions("git:myproject:42")
@@ -208,6 +225,17 @@ def test_get_active_submissions(mock_get_json: MagicMock) -> None:
     )
 
 
+def test_get_active_submissions_skips_increment(mock_get_json: MagicMock) -> None:
+    mock_get_json.return_value = [
+        {"number": 1, "project": "PRJ1", "type": "git"},
+        {"number": 2, "project": "PRJ2", "type": "increment"},
+    ]
+
+    res = get_active_submissions()
+
+    assert res == [(1, "PRJ1", "git")]
+
+
 def test_get_active_submissions_skips_incident_without_identity(
     mock_get_json: MagicMock, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -253,6 +281,17 @@ def test_get_submissions_approver(mock_get_json: MagicMock) -> None:
     assert res[0].url == "http://foo.bar"
     assert res[0].scm_info == "foo"
     assert res[0].submission is not None
+
+
+def test_get_submissions_approver_skips_increment(mock_get_json: MagicMock) -> None:
+    mock_get_json.return_value = [
+        {**_FULL_INCIDENT, "type": "smelt"},
+        {**_FULL_INCIDENT, "number": 2, "rr_number": 211815, "type": "increment"},
+    ]
+
+    res = get_submissions_approver()
+
+    assert [subreq.sub for subreq in res] == [1]
 
 
 def test_get_submissions_approver_skips_malformed_incident(
@@ -310,6 +349,16 @@ def test_get_single_submission(mock_get_json: MagicMock) -> None:
         headers=settings.dashboard_token_dict,
         params={"project": "PRJ1", "type": DEFAULT_SUBMISSION_TYPE},
     )
+
+
+def test_get_single_submission_skips_increment(mock_get_json: MagicMock, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING, logger="bot.loader.qem")
+    mock_get_json.return_value = {**_FULL_INCIDENT, "type": "increment"}
+
+    res = get_single_submission(1, "PRJ1", submission_type="increment")
+
+    assert res == []
+    assert "is missing required fields on the dashboard" in caplog.text
 
 
 def test_get_single_submission_not_found(mock_get_json: MagicMock, caplog: pytest.LogCaptureFixture) -> None:

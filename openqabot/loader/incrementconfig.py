@@ -55,6 +55,7 @@ class IncrementConfig:
     additional_builds: list[dict[str, Any]] = field(default_factory=list)
     reference_repos: dict[str, str | None] = field(default_factory=dict)
     obs_url: str | None = None
+    publish_to_dashboard: bool = False
 
     def _concat_project(self, project: str) -> str:
         if not self.project_base:
@@ -128,6 +129,7 @@ class IncrementConfig:
             additional_builds=entry.get("additional_builds", []),
             reference_repos=entry.get("reference_repos", {}),
             obs_url=entry.get("obs_url"),
+            publish_to_dashboard=entry.get("publish_to_dashboard", False),
         )
 
     @staticmethod

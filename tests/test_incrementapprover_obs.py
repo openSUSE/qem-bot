@@ -16,7 +16,12 @@ import responses
 
 from openqabot.config import BUILD_REGEX, OBS_GROUP, settings
 from openqabot.incrementapprover import IncrementApprover
-from openqabot.requests import find_request_on_obs, get_obs_request_list
+from openqabot.requests import (
+    find_request_in_project,
+    find_request_on_obs,
+    find_requests_in_project,
+    get_obs_request_list,
+)
 from openqabot.types.increment import ApprovalStatus
 
 from .helpers import (
@@ -249,6 +254,15 @@ def testfind_request_on_obs_not_accepted(caplog: pytest.LogCaptureFixture, mocke
     mock_get_list = mocker.patch("openqabot.requests.get_obs_request_list", return_value=[])
     find_request_on_obs(approver.args, "project")
     assert mock_get_list.call_args[0][1] == ("new", "review")
+    assert find_request_in_project("project", ["new", "review"], settings.obs_url) is None
+
+
+def test_find_requests_in_project_skips_requests_without_matching_review(mocker: MockerFixture) -> None:
+    request = mocker.Mock()
+    request.reviews = [ReviewState("review", "other-group")]
+    mocker.patch("openqabot.requests.get_obs_request_list", return_value=[request])
+
+    assert find_requests_in_project("project", ["new", "review"], settings.obs_url) == []
 
 
 @responses.activate
@@ -272,7 +286,7 @@ def test_call_passes_resolved_obs_url_to_find_request_on_obs(
     approver = prepare_approver(caplog)
     custom_url = "https://api.custom.obs"
     approver.config[0].obs_url = custom_url
-    mock_find = mocker.patch("openqabot.incrementapprover.find_request_on_obs", return_value=None)
+    mock_find = mocker.patch("openqabot.incrementapprover.find_requests_on_obs", return_value=[])
     mocker.patch("openqabot.incrementapprover.load_build_info", return_value=set())
 
     approver()

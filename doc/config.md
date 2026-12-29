@@ -211,6 +211,7 @@ product_increments:
     SLES: SUSE/Products/SLE-Product-SLES/16.0/product
     SLES-SAP: SUSE/Products/SLE-Product-SLES-SAP/16.0/product
     SLE-HA: null
+  publish_to_dashboard: true
   packages:
   - foo
   - bar
@@ -234,6 +235,7 @@ monitor for new increment requests. The fields `archs` and `packages` allow
 filtering similar to what is possible for incidents.
 
 * `reference_repos` - optional mapping of code stream names (derived from the openQA `FLAVOR` parameter) to OBS project/repository paths or full URLs. When specified, the bot will use these repositories as the base for computing the package diff for that code stream. For product increments following a directory-based structure (like SLFO), the bot automatically augments the build paths with the channel name (original flavor), version, repository suffix, and architecture. This is particularly useful for cases where the base might differ per code stream. The reference mapping keys also define which channels will be included in the `INCREMENT_REPO` variable. If the reference repository URL is `null`, the channel will only be added to `INCREMENT_REPO` and package diff will be skipped.
+- `publish_to_dashboard` - optional boolean, default `false`. When `true`, the open increment request of this definition is published to the QEM dashboard as an `increment` incident, see [Dashboard publication](#dashboard-publication).
 
 ### Filtering logic for product increments
 When computing package diffs and determining additional builds, the following packages are automatically skipped:
@@ -297,6 +299,30 @@ the example configuration above:
       look good and accept the increment request.
 5. `qem-bot` will then go back to step 1 but this time check whatever OBS
    project has been specified for `sle`.
+
+### Dashboard publication
+For increment definitions with `publish_to_dashboard: true`, `increment-approve`
+publishes the newest open request per build project to the QEM dashboard as an
+incident of type `increment`. The existing `/blocked` page then lists it next to
+submissions, with the same team filter (`group_names`) and priority ordering.
+The reported priority is the highest priority of the included submissions, or
+`0` when no reference repository diff was computed.
+
+Each run rewrites the published state in this order: all open requests in one
+batch, then their incident settings, then their openQA jobs with failed and
+stopped jobs first. Jobs that left a request are marked obsolete. The request
+is marked `approved` only when the bot approved it during the same run.
+
+Publication is best effort and is skipped with `--dry` (which logs the payloads)
+or `--request-id`. If any enabled build listing or OBS request lookup fails, no
+request batch is synced so an existing open increment is never deactivated.
+Publication stops after a failed request sync, three failed writes or a 60
+second time budget. A failed publication after successful approvals exits with
+code `75` so CI can surface it as a warning; any approval error keeps its
+existing exit code.
+
+False positives are waived with openQA's `force_result`; `@review:acceptable_for`
+remarks have no effect on increment incidents.
 
 ## Global Configuration (Environment Variables)
 

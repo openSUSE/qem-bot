@@ -211,6 +211,46 @@ def test_skipping_with_pending_openqa_jobs(mocker: MockerFixture, caplog: pytest
 
 
 @responses.activate
+@pytest.mark.parametrize(
+    ("job_stat", "expected"),
+    [
+        (
+            {"done": {"passed": {"job_ids": [22]}, "softfailed": {"job_ids": [24]}}},
+            [(22, "passed"), (24, "softfailed")],
+        ),
+        (
+            {"scheduled": {"job1": {"job_ids": [1]}}, "running": {"job2": {"job_ids": [2]}}},
+            [(1, "scheduled"), (2, "running")],
+        ),
+    ],
+    ids=["finished", "pending"],
+)
+def test_process_build_info_collects_jobs_for_all_builds(
+    caplog: pytest.LogCaptureFixture,
+    fake_osc_request: osc.core.Request,
+    fake_openqa_url_job_stat: str,
+    job_stat: dict[str, Any],
+    expected: list[tuple[int, str]],
+) -> None:
+    responses.add(responses.GET, fake_openqa_url_job_stat, json=job_stat)
+    approver = prepare_approver(caplog)
+    build_info = BuildInfo("sle", "SLES", "16.0", "Online-Increments", "x86_64", "139.1")
+    status = ApprovalStatus(
+        fake_osc_request,
+        ok_jobs=set(),
+        reasons_to_disapprove=[],
+        processed_jobs=set(),
+        builds=set(),
+        jobs=[],
+        obs_url=settings.obs_url,
+    )
+
+    approver.process_build_info(approver.config[0], build_info, fake_osc_request, status)
+
+    assert sorted((job["id"], job["status"]) for job in status.collected_jobs) == expected
+
+
+@responses.activate
 @pytest.mark.usefixtures("fake_not_ok_jobs", "fake_product_repo")
 def test_listing_not_ok_openqa_jobs(
     mocker: MockerFixture, caplog: pytest.LogCaptureFixture, fake_openqa_url: str

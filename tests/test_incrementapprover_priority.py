@@ -14,7 +14,7 @@ from openqabot.errors import LoaderQemError
 from openqabot.loader.incrementconfig import IncrementConfig
 from openqabot.priority import dashboard_submissions
 from openqabot.repodiff import Package
-from openqabot.types.increment import BuildInfo
+from openqabot.types.increment import ApprovalStatus, BuildInfo
 from openqabot.types.submission import Submission
 
 from .helpers import prepare_approver
@@ -192,6 +192,72 @@ def test_settings_override_derived_priority(mocker: MockerFixture, caplog: pytes
     res = approver.make_scheduling_parameters(make_config(settings={"_PRIORITY": "300"}), BUILD_INFO, 42)
 
     assert res[0]["_PRIORITY"] == "300"
+
+
+@pytest.mark.parametrize(
+    ("reference_repos", "expected_priority"),
+    [
+        ({"SLES": "http://download.suse.de/ibs/Products/SLES/16.0"}, 780),
+        ({}, 0),
+    ],
+    ids=["with-reference-diff", "without-reference-diff"],
+)
+def test_approval_status_records_included_update_priority(
+    mocker: MockerFixture,
+    caplog: pytest.LogCaptureFixture,
+    reference_repos: dict[str, str],
+    expected_priority: int,
+) -> None:
+    approver = prepare_priority_approver(mocker, caplog, "kernel-default")
+    use_submissions(mocker, [make_submission(780, "kernel-default")])
+    mocker.patch.object(approver, "request_openqa_job_results", return_value=[])
+    request = mocker.Mock()
+    request.reqid = 42
+    status = ApprovalStatus(
+        request,
+        ok_jobs=set(),
+        reasons_to_disapprove=[],
+        processed_jobs=set(),
+        builds=set(),
+        jobs=[],
+        obs_url="",
+    )
+
+    approver.process_build_info(make_config(reference_repos=reference_repos), BUILD_INFO, request, status)
+
+    assert status.priority == expected_priority
+
+
+def test_approval_status_keeps_highest_included_update_priority(
+    mocker: MockerFixture, caplog: pytest.LogCaptureFixture
+) -> None:
+    approver = prepare_priority_approver(mocker, caplog, "kernel-default")
+    use_submissions(mocker, [make_submission(780, "kernel-default")])
+    mocker.patch.object(
+        approver,
+        "get_package_diff_from_repo",
+        side_effect=[
+            defaultdict(set, {"x86_64": {Package("kernel-default", "1", "2", "3", "x86_64")}}),
+            defaultdict(set, {"x86_64": {Package("kernel-default", "1", "2", "3", "x86_64")}}),
+        ],
+    )
+    mocker.patch.object(approver, "request_openqa_job_results", return_value=[])
+    request = mocker.Mock()
+    request.reqid = 42
+    status = ApprovalStatus(
+        request,
+        ok_jobs=set(),
+        reasons_to_disapprove=[],
+        processed_jobs=set(),
+        builds=set(),
+        jobs=[],
+        obs_url="",
+        priority=500,
+    )
+
+    approver.process_build_info(make_config(), BUILD_INFO, request, status)
+
+    assert status.priority == 780
 
 
 def test_additional_builds_inherit_derived_priority(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:

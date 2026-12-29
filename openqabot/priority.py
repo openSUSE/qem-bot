@@ -76,11 +76,16 @@ def max_included_priority(submissions: Sequence[Submission], packages: list[str]
     )
 
 
-def increment_priority(build_info: BuildInfo, changed_packages: set[Package]) -> str:
-    """Derive the openQA priority of a product increment, the band anchor when the dashboard is unavailable."""
-    max_priority = max_included_priority(
+def included_update_priority(build_info: BuildInfo, changed_packages: set[Package]) -> int:
+    """Highest priority of the included updates, or 0 when the dashboard is unavailable."""
+    return max_included_priority(
         dashboard_submissions() or [], [package.name for package in changed_packages], build_info.version
     )
+
+
+def increment_priority(build_info: BuildInfo, changed_packages: set[Package]) -> tuple[int, str]:
+    """Derive the dashboard priority and openQA priority of a product increment."""
+    max_priority = included_update_priority(build_info, changed_packages)
     priority = openqa_priority(config.settings.pi_priority_offset, config.settings.pi_priority_scale, max_priority)
     log.info(
         "Product increment %s: openQA priority %s from maximum included update priority %s",
@@ -88,4 +93,4 @@ def increment_priority(build_info: BuildInfo, changed_packages: set[Package]) ->
         priority,
         max_priority,
     )
-    return str(priority)
+    return max_priority, str(priority)
