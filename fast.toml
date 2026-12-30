@@ -1,0 +1,55 @@
+[[workload]]
+name = "aggregate-groups"
+run = ["uv", "run", "--locked", "python", "scripts/perf_workload.py", "aggregate-groups"]
+warmup = 1
+timeout = "60s"
+
+[[workload]]
+name = "approver-dedup"
+run = ["uv", "run", "--locked", "python", "scripts/perf_workload.py", "approver-dedup"]
+warmup = 1
+timeout = "60s"
+
+[[workload]]
+name = "approver-sanitize"
+run = ["uv", "run", "--locked", "python", "scripts/perf_workload.py", "approver-sanitize", "--scale", "4"]
+warmup = 1
+timeout = "60s"
+
+[[workload]]
+name = "gitea-parse"
+run = ["uv", "run", "--locked", "python", "scripts/perf_workload.py", "gitea-parse"]
+warmup = 1
+timeout = "60s"
+
+[[workload]]
+name = "repodiff-parse"
+run = ["uv", "run", "--locked", "python", "scripts/perf_workload.py", "repodiff-parse"]
+warmup = 1
+timeout = "60s"
+
+[[workload]]
+name = "utils-walk"
+run = ["uv", "run", "--locked", "python", "scripts/perf_workload.py", "utils-walk"]
+warmup = 1
+timeout = "60s"
+
+[[workload]]
+name = "yaml12-load"
+run = ["uv", "run", "--locked", "python", "scripts/perf_workload.py", "yaml12-load"]
+warmup = 1
+timeout = "60s"
+
+[checks]
+test = ["make", "test"]
+
+[proof]
+runs = 7
+max_runs = 21
+min_gain = "3%"
+max_memory_growth = "15%"
+fuzz = 32
+planted_bugs = 3
+
+[plays]
+native = "never"
