@@ -42,9 +42,29 @@ def test_add_build_results_http_error(mocker: MockerFixture, caplog: pytest.LogC
     err = urllib.error.HTTPError("url", 404, "msg", cast("Any", {}), None)
     mocker.patch("openqabot.loader.obs.http_GET", side_effect=err)
     incident = {"number": 123, "packages": []}
-    obs.add_build_results(incident, ["http://obs/project/show/proj"], fake_data=False)
+    lookup = obs.add_build_results(incident, ["http://obs/project/show/proj"], fake_data=False)
     assert "Build results for project proj unreadable, skipping" in caplog.text
     assert "proj" in cast("list", incident["failed_or_unpublished_packages"])
+    assert lookup == obs.BuildLookup(unreadable_projects={"proj"})
+
+
+def test_add_build_results_filtered_channel_sets_any_results(mocker: MockerFixture) -> None:
+    mocker.patch("openqabot.loader.obs.determine_relevant_archs", return_value=None)
+    mocker.patch("openqabot.config.settings.obs_repo_type", "product")
+    xml_data = """
+    <buildresults>
+        <result project="proj" repository="standard" arch="x86_64" state="published">
+            <status package="pkg1" code="succeeded"/>
+        </result>
+    </buildresults>
+    """
+    mocker.patch("openqabot.loader.obs.http_GET", return_value=BytesIO(xml_data.encode()))
+    submission = {"number": 123, "project": "owner/repo", "packages": [], "channels": []}
+
+    lookup = obs.add_build_results(submission, ["http://obs/project/show/proj"], fake_data=False)
+
+    assert submission["channels"] == []
+    assert lookup == obs.BuildLookup(any_results=True)
 
 
 def test_is_build_result_relevant_arch_filter(mocker: MockerFixture) -> None:

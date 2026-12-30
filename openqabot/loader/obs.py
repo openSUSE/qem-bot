@@ -46,6 +46,19 @@ class BuildResults:
     unpublished: set[str] = field(default_factory=set)
     failed: set[str] = field(default_factory=set)
     unavailable: set[str] = field(default_factory=set)
+    any_results: bool = False
+
+
+@dataclass(frozen=True)
+class BuildLookup:
+    """What reading the OBS build results of a submission found.
+
+    ``any_results`` is true when a readable project returned build results, even
+    if none of them survived the repository or architecture filters.
+    """
+
+    unreadable_projects: set[str] = field(default_factory=set)
+    any_results: bool = False
 
 
 OBS_PROJECT_SHOW_REGEX = re.compile(r".*/project/show/([^/\s\?\#\)]+)")
@@ -262,13 +275,17 @@ def _get_project_results(obs_project: str, *, fake_data: bool, results: BuildRes
     """Fetch build results for an OBS project."""
     build_info_url = osc.core.makeurl(config.settings.obs_url, ["build", obs_project, "_result"])
     if fake_data:
-        return read_xml("build-results-124-" + obs_project).getroot().findall("result")
-    try:
-        return osc.util.xml.xml_parse(http_GET(build_info_url)).getroot().findall("result")
-    except urllib.error.HTTPError:
-        results.unavailable.add(obs_project)
-        log.info("Build results for project %s unreadable, skipping: %s", obs_project, build_info_url)
-        return []
+        elements = read_xml("build-results-124-" + obs_project).getroot().findall("result")
+    else:
+        try:
+            elements = osc.util.xml.xml_parse(http_GET(build_info_url)).getroot().findall("result")
+        except urllib.error.HTTPError:
+            results.unavailable.add(obs_project)
+            log.info("Build results for project %s unreadable, skipping: %s", obs_project, build_info_url)
+            return []
+    if elements:
+        results.any_results = True
+    return elements
 
 
 def _process_obs_url(
@@ -290,8 +307,12 @@ def _process_obs_url(
             add_build_result(submission, res, results)
 
 
-def add_build_results(submission: dict[str, Any], obs_urls: list[str], *, fake_data: bool) -> None:
-    """Aggregate build results from multiple OBS URLs into a submission."""
+def add_build_results(submission: dict[str, Any], obs_urls: list[str], *, fake_data: bool) -> BuildLookup:
+    """Aggregate build results from multiple OBS URLs into a submission.
+
+    Unreadable projects are reported separately from real failures, and
+    ``any_results`` tells a filtered-out channel list apart from no results.
+    """
     results = BuildResults()
 
     for url in obs_urls:
@@ -321,3 +342,5 @@ def add_build_results(submission: dict[str, Any], obs_urls: list[str], *, fake_d
         "all" in config.settings.obs_products_set,
     ) == (1, False):
         submission["scminfo"] = submission.get("scminfo_" + next(iter(config.settings.obs_products_set)), "")
+
+    return BuildLookup(unreadable_projects=results.unavailable, any_results=results.any_results)

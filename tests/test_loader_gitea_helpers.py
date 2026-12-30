@@ -47,9 +47,23 @@ def test_request_json_returns_whether_gitea_accepted_it(
     mocker: MockerFixture, caplog: pytest.LogCaptureFixture, method: str, *, ok: bool
 ) -> None:
     caplog.set_level(logging.ERROR, logger="bot.loader.gitea")
+    mocker.patch("openqabot.config.settings.gitea_url", "https://my.host")
     mocker.patch(f"openqabot.loader.gitea.retried_requests.{method}", return_value=mocker.Mock(ok=ok))
-    assert getattr(gitea, f"{method}_json")("foo", {}, {}, host="my.host") is ok
-    assert (f"Gitea API error: {method.upper()} to my.host/api/v1/foo" in caplog.text) is not ok
+    assert getattr(gitea, f"{method}_json")("foo", {}, {}) is ok
+    assert (f"Gitea API error: {method.upper()} to https://my.host/api/v1/foo" in caplog.text) is not ok
+
+
+@pytest.mark.parametrize("status_code", [401, 403])
+def test_request_json_best_effort_logs_authorization_failure(
+    mocker: MockerFixture, caplog: pytest.LogCaptureFixture, status_code: int
+) -> None:
+    caplog.set_level(logging.WARNING, logger="bot.loader.gitea")
+    mocker.patch("openqabot.config.settings.gitea_url", "https://my.host")
+    response = mocker.Mock(ok=False, status_code=status_code)
+    mocker.patch("openqabot.loader.gitea.retried_requests.patch", return_value=response)
+
+    assert gitea.patch_json("foo", {}, {}, best_effort=True) is False
+    assert f"Gitea API answered {status_code} to PATCH https://my.host/api/v1/foo, continuing" in caplog.text
 
 
 def test_add_packages_from_patchinfo_non_dry(mocker: MockerFixture) -> None:
@@ -128,6 +142,40 @@ def test_is_build_acceptable_fail(caplog: pytest.LogCaptureFixture) -> None:
     incident = {"project": "owner/repo", "failed_or_unpublished_packages": ["pkg1"], "successful_packages": ["pkg2"]}
     assert not gitea.is_build_acceptable_and_log_if_not(incident, 123)
     assert "Skipping PR git:owner/repo:123: Not all packages succeeded or published" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("failed_or_unpublished_packages", "unreadable_projects", "expected_log"),
+    [
+        pytest.param(
+            ["proj", "pkg1"],
+            {"proj"},
+            "Skipping PR git:owner/repo:123: Not all packages succeeded or published",
+            id="real-failure-names-no-unreadable-project",
+        ),
+        pytest.param(
+            ["proj"],
+            {"proj"},
+            "Skipping PR git:owner/repo:123: Build results of proj unreadable",
+            id="unreadable-project-is-not-a-build-failure",
+        ),
+    ],
+)
+def test_is_build_acceptable_logs_unreadable_projects(
+    caplog: pytest.LogCaptureFixture,
+    failed_or_unpublished_packages: list[str],
+    unreadable_projects: set[str],
+    expected_log: str,
+) -> None:
+    caplog.set_level(logging.INFO, logger="bot.loader.gitea")
+    incident = {
+        "project": "owner/repo",
+        "failed_or_unpublished_packages": failed_or_unpublished_packages,
+        "successful_packages": ["pkg2"],
+    }
+
+    assert not gitea.is_build_acceptable_and_log_if_not(incident, 123, unreadable_projects=unreadable_projects)
+    assert expected_log in caplog.text
 
 
 def test_is_build_acceptable_success() -> None:

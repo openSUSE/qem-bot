@@ -89,10 +89,17 @@ class OscCommentsEmptyError(ValueError):
         super().__init__("Empty comment.")
 
 
+COMMENT_MARKER_REGEX = re.compile(r"<!-- (?P<bot>[^ ]+)(?P<info>(?: [^= ]+=[^ ]+)*) -->")
+
+
+def marker_of(body: str, bot: str) -> re.Match[str] | None:
+    """Return the marker match of a comment body written by bot, or None."""
+    match = COMMENT_MARKER_REGEX.match(body)
+    return match if match and match.group("bot").lower() == bot.lower() else None
+
+
 class CommentAPI:
     """Interface to OSC comments API."""
-
-    COMMENT_MARKER_REGEX = re.compile(r"<!-- (?P<bot>[^ ]+)(?P<info>(?: [^= ]+=[^ ]+)*) -->")
 
     def __init__(self, apiurl: str) -> None:
         """Initialize the CommentAPI class."""
@@ -165,9 +172,7 @@ class CommentAPI:
         # Case-insensitive for backwards compatibility.
         bot = bot.lower()
         for c in comments.values():
-            if not (m := self.COMMENT_MARKER_REGEX.match(c["comment"])):
-                continue
-            if bot != m.group("bot").lower():
+            if not (m := marker_of(c["comment"], bot)):
                 continue
 
             info = self._parse_info(m.group("info"))
